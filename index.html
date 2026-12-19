@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Encode comparison</title>
+<style>
+:root{color-scheme:dark;--bg:#11151b;--panel:#1b222b;--border:#344150;--text:#e8edf3;--muted:#a3afbd;--accent:#84d7c4}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--text);height:100dvh;display:flex;flex-direction:column}header{padding:14px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:16px}h1{font-size:18px;margin:0;font-weight:650}button,select,input{font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px}button{cursor:pointer}button:hover,button.active{border-color:var(--accent);color:var(--accent)}button:disabled{opacity:.4;cursor:default}.main{display:grid;grid-template-columns:300px minmax(0,1fr);flex:1;min-height:0}.library{border-right:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:8px;overflow:auto}#search{width:100%}.job{display:block;text-align:left;width:100%;word-break:break-word;margin:4px 0}.job small{display:block;color:var(--muted);margin-top:5px}.work{display:flex;flex-direction:column;min-height:0;min-width:0;gap:8px;padding:12px}.heading{font-size:16px;font-weight:600;overflow-wrap:anywhere}.meta,.hint{color:var(--muted);font-size:12px}.bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.view{position:relative;flex:1;min-height:180px;background:#080a0c;border:1px solid var(--border);border-radius:8px;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}a{color:var(--accent)}#wipe{width:120px}#status{color:var(--muted)}.spacer{flex:1}#warning{color:#e6b675;font-size:12px}@media(max-width:780px){.main{grid-template-columns:1fr;grid-template-rows:180px minmax(0,1fr)}.library{border-right:0;border-bottom:1px solid var(--border)}}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:min(500px,95vw);width:100%}dialog::backdrop{background:#000a}dialog h2{font-size:17px;margin:0 0 14px}dialog p{line-height:1.5}dialog .bar{margin:12px 0}.danger{color:#ffaaa3;border-color:#765050}.danger:hover{color:#fff;background:#8b403e;border-color:#ffaaa3}#retentionValue{width:95px}#retentionInfo{white-space:pre-wrap;overflow-wrap:anywhere}.busy{opacity:.7}
+</style></head>
+<body>
+<header><h1>Encode comparison</h1><span class="spacer"></span><button id="refresh">Refresh jobs</button><button id="retention">Retention &amp; cleanup</button></header>
+<div class="main">
+<aside class="library"><input id="search" placeholder="Find a movie or episode"><div id="count" class="meta"></div><div id="jobs"></div></aside>
+<main class="work">
+<div class="bar"><div class="heading" id="title">Select a comparison</div><span class="spacer"></span><button class="danger" id="deleteJob" disabled>Delete comparison</button></div><div class="meta" id="metadata"></div><div class="meta" id="folder" style="overflow-wrap:anywhere;user-select:all"></div>
+<div class="bar" id="samples"></div>
+<div class="bar" id="modes">
+<button data-mode="side">Side by side</button><button data-mode="wipe">Split slider</button><button data-mode="a">Original</button><button data-mode="b">Encoded</button><button data-mode="diff">Difference</button>
+<label id="wipeLabel">Split <input id="wipe" type="range" min="0" max="100" value="50"></label>
+</div>
+<div class="bar"><button id="fit">Fit</button><button id="one">1:1 pixels</button><button id="minus">−</button><button id="plus">+</button><span id="zoom" class="meta"></span><span class="spacer"></span><a id="rawA" target="_blank" rel="noopener" hidden>Original PNG</a><a id="rawB" target="_blank" rel="noopener" hidden>Encoded PNG</a></div>
+<div class="view"><canvas id="canvas" aria-label="Full resolution comparison"></canvas></div>
+<div id="status" role="status">Waiting for selection</div><div id="warning"></div>
+<div class="hint">Scroll to zoom · Drag to pan · A/B to toggle · F to fit · 1 for one image pixel per device pixel · ←/→ to change sample. Difference mode is absolute RGB difference of the rendered frames, not a perceptual score.</div>
+</main></div>
+<dialog id="retentionDialog">
+<h2>Retention &amp; cleanup</h2>
+<label><input type="checkbox" id="autoPrune"> Automatically delete expired comparisons</label>
+<div class="bar"><label for="retentionValue">Keep comparisons for</label><input id="retentionValue" type="number" min="1" step="1" value="30"><select id="retentionUnit" aria-label="Retention unit"><option value="1">hours</option><option value="24" selected>days</option><option value="168">weeks</option></select></div>
+<p class="meta">Automatic pruning runs at startup and once an hour when enabled. Age is measured from comparison creation. Incomplete exports and unrelated files are not deleted.</p>
+<p class="meta" id="retentionInfo" role="status"></p>
+<div class="bar"><button id="saveRetention">Save settings</button><button class="danger" id="pruneNow">Prune now</button><span class="spacer"></span><button id="closeRetention">Close</button></div>
+</dialog>
+<script>
+const $=id=>document.getElementById(id);
+const canvas=$('canvas'),ctx=canvas.getContext('2d');
+let jobs=[],job=null,images=null,mode='side',sampleIndex=0,zoom=1,panX=0,panY=0,fitMode=true,requestId=0;
+const bytes=n=>Number.isFinite(n)?(n/1073741824).toFixed(2)+' GiB':'—';
+const time=n=>{const s=Math.floor(n);return [Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(x=>String(x).padStart(2,'0')).join(':')};
+function size(){return {w:canvas.clientWidth,h:canvas.clientHeight,dpr:window.devicePixelRatio||1}}
+function fitZoom(){if(!images)return 1;const {w,h}=size();return Math.min((mode==='side'?w/2:w)/images[0].naturalWidth,h/images[0].naturalHeight)}
+function fit(){fitMode=true;panX=panY=0;zoom=fitZoom();draw()}
+function changeZoom(z){fitMode=false;zoom=Math.max(.005,Math.min(32,z));draw()}
+function setMode(m){mode=m;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===m));$('wipeLabel').hidden=m!=='wipe';if(fitMode)fit();else draw()}
+function draw(){
+ const {w,h,dpr}=size();if(!w||!h)return;
+ const pw=Math.round(w*dpr),ph=Math.round(h*dpr);
+ if(canvas.width!==pw||canvas.height!==ph){canvas.width=pw;canvas.height=ph}
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#080a0c';ctx.fillRect(0,0,w,h);
+ if(!images)return;
+ const iw=images[0].naturalWidth,ih=images[0].naturalHeight;
+ const z=zoom, dw=iw*z,dh=ih*z;
+ ctx.imageSmoothingEnabled=z*dpr<1;
+ function render(img,left,paneWidth,clipLeft=left,clipWidth=paneWidth){
+  ctx.save();ctx.beginPath();ctx.rect(clipLeft,0,clipWidth,h);ctx.clip();
+  ctx.drawImage(img,left+paneWidth/2-dw/2+panX,h/2-dh/2+panY,dw,dh);ctx.restore()
+ }
+ function label(t,x){ctx.font='13px system-ui';const tw=ctx.measureText(t).width;ctx.fillStyle='rgba(0,0,0,.8)';ctx.fillRect(x,8,tw+16,25);ctx.fillStyle='#fff';ctx.fillText(t,x+8,25)}
+ if(mode==='side'){render(images[0],0,w/2);render(images[1],w/2,w/2);ctx.fillStyle='#415263';ctx.fillRect(w/2,0,1,h);label('Original',8);label('Encoded',w/2+8)}
+ if(mode==='a'||mode==='b'){render(images[mode==='a'?0:1],0,w);label(mode==='a'?'Original':'Encoded',8)}
+ if(mode==='wipe'){const split=w*Number($('wipe').value)/100;render(images[0],0,w);render(images[1],0,w,split,w-split);ctx.fillStyle='#84d7c4';ctx.fillRect(split-1,0,2,h);label('Original',8);if(split<w-80)label('Encoded',Math.max(split+8,8))}
+ if(mode==='diff'){render(images[0],0,w);ctx.globalCompositeOperation='difference';render(images[1],0,w);ctx.globalCompositeOperation='source-over';label('Absolute RGB difference',8)}
+ $('zoom').textContent=Math.round(z*dpr*100)+'% device pixel scale';
+}
+function url(id,name){return '/images/'+encodeURIComponent(id)+'/'+encodeURIComponent(name)}
+function loadImage(src){return new Promise((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>reject(new Error('Could not load PNG'));i.src=src})}
+async function loadSample(index){
+ if(!job||index<0||index>=job.samples.length)return;
+ sampleIndex=index;const current=++requestId,s=job.samples[index];
+ [...$('samples').children].forEach((b,i)=>b.classList.toggle('active',i===index));
+ $('status').textContent='Loading original-size images…';images=null;draw();$('rawA').hidden=$('rawB').hidden=true;
+ try{
+  const a=url(job.id,s.original),b=url(job.id,s.encoded);
+  const pair=await Promise.all([loadImage(a),loadImage(b)]);if(current!==requestId)return;
+  images=pair;$('rawA').href=a;$('rawB').href=b;$('rawA').hidden=$('rawB').hidden=false;
+  const [x,y]=pair;
+  $('status').textContent='Original '+x.naturalWidth+' × '+x.naturalHeight+' · Encoded '+y.naturalWidth+' × '+y.naturalHeight+' · '+time(s.timestamp);
+  $('warning').textContent=(x.naturalWidth!==y.naturalWidth||x.naturalHeight!==y.naturalHeight?'Dimensions differ: encoded view is scaled to match the original; use raw PNG links for native inspection. ':'')+(job.note||'');
+  fit();
+ }catch(e){if(current===requestId)$('status').textContent=e.message}
+}
+async function openJob(id){
+ const current=++requestId;images=null;job=null;$('deleteJob').disabled=true;draw();$('rawA').hidden=$('rawB').hidden=true;$('samples').replaceChildren();$('status').textContent='Loading job…';
+ try{
+  const res=await fetch('/api/jobs/'+encodeURIComponent(id));if(!res.ok)throw Error('Job is unavailable');const loaded=await res.json();if(current!==requestId)return;
+  job=loaded;$('deleteJob').disabled=false;$('title').textContent=job.title||id;$('folder').textContent='Folder: '+job.id;
+  const saved=job.originalBytes>0?100*(1-job.encodedBytes/job.originalBytes):null;
+  $('metadata').textContent=bytes(job.originalBytes)+' → '+bytes(job.encodedBytes)+(Number.isFinite(saved)?' · '+saved.toFixed(1)+'% smaller':'')+' · '+String(job.created||'');
+  $('samples').replaceChildren(...job.samples.map((s,i)=>{const b=document.createElement('button');b.textContent=time(s.timestamp);b.onclick=()=>loadSample(i);return b}));
+  renderJobs();await loadSample(0)
+ }catch(e){if(current===requestId)$('status').textContent=e.message}
+}
+function renderJobs(){
+ const q=$('search').value.toLowerCase();const list=jobs.filter(j=>(String(j.title||'')+' '+j.id).toLowerCase().includes(q));
+ $('count').textContent=list.length+' completed comparison jobs';
+ $('jobs').replaceChildren(...list.map(j=>{const b=document.createElement('button');b.className='job'+(job?.id===j.id?' active':'');b.append(document.createTextNode(j.title||j.id));const s=document.createElement('small');s.textContent=j.sampleCount+' samples · '+String(j.created||'').slice(0,10)+(j.id.includes('/')?' · '+j.id.slice(0,j.id.lastIndexOf('/')):'');b.append(s);b.onclick=()=>openJob(j.id);return b}))
+}
+async function refresh(){try{const r=await fetch('/api/jobs');if(!r.ok)throw Error('Cannot read jobs');jobs=await r.json();renderJobs();if(job&&!jobs.some(j=>j.id===job.id))clearSelection('Comparison is no longer available.');if(!jobs.length)$('status').textContent='No completed comparisons found.'}catch(e){$('status').textContent=e.message}}
+$('search').oninput=renderJobs;$('refresh').onclick=refresh;
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
+$('fit').onclick=fit;$('one').onclick=()=>changeZoom(1/size().dpr);$('minus').onclick=()=>changeZoom(zoom/1.25);$('plus').onclick=()=>changeZoom(zoom*1.25);$('wipe').oninput=draw;
+canvas.addEventListener('wheel',e=>{e.preventDefault();changeZoom(zoom*Math.exp(-e.deltaY*.0015))},{passive:false});
+let drag=null;canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY};fitMode=false};
+canvas.onpointermove=e=>{if(!drag)return;panX+=e.clientX-drag.x;panY+=e.clientY-drag.y;drag={x:e.clientX,y:e.clientY};draw()};
+canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
+new ResizeObserver(()=>{if(fitMode)fit();else draw()}).observe(canvas);
+window.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;const k=e.key.toLowerCase();if(k==='a')setMode('a');else if(k==='b')setMode('b');else if(k==='f')fit();else if(k==='1')changeZoom(1/size().dpr);else if(k==='arrowleft')loadSample(sampleIndex-1);else if(k==='arrowright')loadSample(sampleIndex+1);else return;e.preventDefault()});
+
+let savedRetention=null;
+function clearSelection(message){
+ ++requestId;job=null;images=null;sampleIndex=0;
+ $('deleteJob').disabled=true;$('title').textContent='Select a comparison';
+ $('folder').textContent='';$('metadata').textContent='';$('warning').textContent='';
+ $('rawA').hidden=$('rawB').hidden=true;$('samples').replaceChildren();
+ $('status').textContent=message||'Waiting for selection';draw();renderJobs();
+}
+async function api(url,body){
+ const opts=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Comparison-Request':'1'},body:JSON.stringify(body)};
+ const r=await fetch(url,opts);
+ const data=await r.json();
+ if(!r.ok)throw Error(data.error||'Request failed');
+ return data;
+}
+function retentionForm(){
+ const count=Number($('retentionValue').value);
+ const unit=Number($('retentionUnit').value);
+ if(!Number.isInteger(count)||count<1||count*unit>876000)throw Error('Enter a valid whole-number retention period.');
+ return {enabled:$('autoPrune').checked,retentionHours:count*unit};
+}
+function retentionSummary(s){
+ let text=s.enabled?'Automatic pruning enabled.':'Automatic pruning disabled.';
+ if(s.warning)text+='\n'+s.warning;
+ if(s.lastPrune){
+  const p=s.lastPrune;
+  text+='\nLast '+p.reason+' prune: '+new Date(p.at).toLocaleString()+' — '+p.deleted+' deleted, '+p.failed+' failed.';
+  if(p.errors?.length)text+='\n'+p.errors.slice(0,3).map(e=>e.id+': '+e.error).join('\n');
+ }
+ return text;
+}
+async function loadRetention(){
+ const s=await api('/api/settings');
+ savedRetention=s;
+ $('autoPrune').checked=s.enabled;
+ const unit=s.retentionHours%24===0?24:1;
+ $('retentionUnit').value=String(unit);
+ $('retentionValue').value=String(s.retentionHours/unit);
+ $('retentionInfo').textContent=retentionSummary(s);
+}
+function retentionBusy(b){
+ for(const id of ['saveRetention','pruneNow','closeRetention','autoPrune','retentionValue','retentionUnit'])$(id).disabled=b;
+}
+$('retention').onclick=async()=>{
+ $('retentionDialog').showModal();
+ retentionBusy(true);
+ $('retentionInfo').textContent='Loading settings…';
+ try { await loadRetention(); }
+ catch(e){$('retentionInfo').textContent=e.message;}
+ finally {retentionBusy(false);}
+};
+$('closeRetention').onclick=()=>$('retentionDialog').close();
+$('retentionDialog').addEventListener('cancel',e=>{if($('saveRetention').disabled)e.preventDefault()});
+$('saveRetention').onclick=async()=>{
+ try{
+  const v=retentionForm();
+  if(v.enabled&&(!savedRetention?.enabled||savedRetention.retentionHours!==v.retentionHours)){
+   if(!confirm('Enable automatic permanent deletion of comparisons older than '+v.retentionHours+' hours?'))return;
+  }
+  retentionBusy(true);
+  await api('/api/settings',v);
+  await loadRetention();
+  $('retentionInfo').textContent+='\nSettings saved.';
+ }catch(e){$('retentionInfo').textContent=e.message;}
+ finally{retentionBusy(false);}
+};
+$('pruneNow').onclick=async()=>{
+ try {
+  const form=retentionForm();
+  if(!savedRetention||form.retentionHours!==savedRetention.retentionHours||form.enabled!==savedRetention.enabled)
+   throw Error('Save changes before pruning.');
+  retentionBusy(true);
+  const preview=await api('/api/prune-preview');
+  if(!preview.count){$('retentionInfo').textContent='No comparisons are old enough to prune.';return;}
+  if(!confirm('Permanently delete '+preview.count+' expired comparison job(s) older than '+new Date(preview.cutoff).toLocaleString()+'?'))return;
+  $('retentionInfo').textContent='Pruning expired comparisons…';
+  await api('/api/prune',{confirm:true,retentionHours:preview.retentionHours});
+  await loadRetention();
+  await refresh();
+ }catch(e){$('retentionInfo').textContent=e.message;}
+ finally{retentionBusy(false);}
+};
+$('deleteJob').onclick=async()=>{
+ const selected=job;if(!selected)return;
+ if(!confirm('Permanently delete all comparison images and metadata for:\n'+selected.title+'\n'+selected.id+'\n\nThe media file will not be deleted.'))return;
+ $('deleteJob').disabled=true;
+ try{
+  await api('/api/delete',{id:selected.id});
+  if(job?.id===selected.id)clearSelection('Comparison deleted.');
+  await refresh();
+ }catch(e){$('status').textContent='Delete failed: '+e.message;}
+ finally{$('deleteJob').disabled=!job;}
+};
+
+setMode('side');refresh();
+</script></body></html>
