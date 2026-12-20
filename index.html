@@ -191,14 +191,15 @@ function renderJobs(){
   b.dataset.jobId=j.id;
   b.append(document.createTextNode(j.title||j.id));
   const s=document.createElement('small');s.textContent=j.sampleCount+' samples · '+String(j.created||'').slice(0,10)+(j.id.includes('/')?' · '+j.id.slice(0,j.id.lastIndexOf('/')):'');b.append(s);
-  b.onclick=e=>{if(e.detail<2)openJob(j.id)};
+  b.onclick=e=>{if(e.detail<2)selectComparison(j.id)};
   b.ondblclick=enterFullscreen;
   return b;
  }))
 }
 async function refresh(){try{const r=await fetch('/api/jobs');if(!r.ok)throw Error('Cannot read jobs');jobs=await r.json();renderJobs();if(job&&!jobs.some(j=>j.id===job.id))clearSelection('Comparison is no longer available.');if(!jobs.length)$('status').textContent='No completed comparisons found.'}catch(e){$('status').textContent=e.message}}
 
-let browseData=null,browsePath=[],browseRequest=0;
+let browseData=null,browseRequest=0;
+let navigation={browse:false,folders:[],comparison:null};
 let browseSelectionTimer=null;
 const seasonEpisodes=new Map();
 let activeSeasonPath=null;
@@ -207,9 +208,49 @@ function cancelBrowseSelection(){
 }
 function openBrowseJob(id,fullscreen=false){
  if($('browse').hidden)return;
- showBrowse(false);$('browseToggle').focus();openJob(id);
+ selectComparison(id);$('browseToggle').focus();
  if(fullscreen)enterFullscreen();
 }
+function selectComparison(id){
+ const reselect=navigation.comparison===id;
+ navigate({...navigation,browse:false,comparison:id});
+ if(reselect)openJob(id);
+}
+function readNavigation(){
+ const params=new URL(window.location.href).searchParams;
+ return {browse:params.get('browse')==='1',folders:params.getAll('folder'),comparison:params.get('comparison')||null};
+}
+function writeNavigation(next,replace=false){
+ const url=new URL(window.location.href),params=url.searchParams;
+ if(next.browse)params.set('browse','1');else params.delete('browse');
+ const folders=params.getAll('folder');
+ if(folders.length!==next.folders.length||folders.some((folder,index)=>folder!==next.folders[index])){
+  params.delete('folder');
+  next.folders.forEach(folder=>params.append('folder',folder));
+ }
+ if(next.comparison)params.set('comparison',next.comparison);else params.delete('comparison');
+ if(url.href===window.location.href)return;
+ if(replace)window.history.replaceState(null,'',url);
+ else window.history.pushState(null,'',url);
+}
+function applyNavigation(next,focusFolder=false){
+ const previous=navigation;
+ navigation=next;
+ if(previous.browse!==next.browse)showBrowse(next.browse);
+ if(previous.comparison!==next.comparison){
+  if(next.comparison)openJob(next.comparison);
+  else clearSelection(jobs.length?'Waiting for selection':'No completed comparisons found.');
+ }
+ if(next.browse){
+  if(browseData)renderBrowse(focusFolder);
+  if(!previous.browse||!browseData)refreshBrowse();
+ }
+}
+function navigate(next,focusFolder=false){
+ writeNavigation(next);
+ applyNavigation(next,focusFolder);
+}
+function toggleBrowse(){navigate({...navigation,browse:!navigation.browse})}
 function browseTitle(item){
  if(!item.media)return item.name||item.title||item.id;
  return item.media.title+(item.media.year?' ('+item.media.year+')':'');
@@ -324,18 +365,21 @@ function renderBrowseHeading(ancestors){
  }
  heading.append(content);
 }
-function renderBrowse(focusCurrent=false){
+function renderBrowse(focusCurrent=false,verifyPath=false){
  cancelBrowseSelection();
  const trail=$('browseTrail'),grid=$('browseGrid');
  if(!browseData){trail.replaceChildren();grid.replaceChildren();return}
  let current=browseData.root;
  const ancestors=[current];
- for(const key of browsePath){
+ for(const key of navigation.folders){
   const next=current.folders.find(folder=>folder.key===key);
   if(!next)break;
   current=next;ancestors.push(current);
  }
- browsePath=ancestors.slice(1).map(folder=>folder.key);
+ if(verifyPath&&ancestors.length-1!==navigation.folders.length){
+  navigation={...navigation,folders:ancestors.slice(1).map(folder=>folder.key)};
+  writeNavigation(navigation,true);
+ }
  renderBrowseHeading(ancestors);
  trail.replaceChildren();
  ancestors.forEach((folder,index)=>{
@@ -343,12 +387,14 @@ function renderBrowse(focusCurrent=false){
   const crumb=document.createElement(index===ancestors.length-1?'span':'button');
   crumb.textContent=browseTitle(folder);
   if(index===ancestors.length-1){crumb.setAttribute('aria-current','page');crumb.tabIndex=-1}
-  else crumb.onclick=()=>{browsePath=browsePath.slice(0,index);renderBrowse(true)};
+  else crumb.onclick=()=>navigate({...navigation,folders:navigation.folders.slice(0,index)},true);
   trail.append(crumb);
   if(focusCurrent&&index===ancestors.length-1)crumb.focus();
  });
  const folders=[...current.folders].sort((a,b)=>browseTitle(a).localeCompare(browseTitle(b),undefined,{numeric:true}));
- const cards=folders.map(folder=>browseCard(folder,'Folder',()=>{browsePath.push(folder.key);renderBrowse(true)}));
+ const cards=folders.map(folder=>browseCard(folder,'Folder',()=>navigate({
+  ...navigation,folders:[...ancestors.slice(1).map(parent=>parent.key),folder.key]
+ },true)));
  const media=ancestors.findLast(folder=>folder.media)?.media;
  const season=media?.key?.startsWith('radarr:')?null:browseSeasonNumber(current.name);
  const seriesId=media?.key?.match(/^sonarr:([1-9][0-9]*)$/)?.[1];
@@ -372,7 +418,7 @@ async function refreshBrowse(){
   const data=await response.json();
   if(request!==browseRequest)return;
   browseData=data;
-  if(browseSelectionTimer===null)renderBrowse();
+  if(navigation.browse&&browseSelectionTimer===null)renderBrowse(false,true);
  }catch{if(request===browseRequest)$('browseStatus').textContent='Could not browse comparisons.'}
 }
 function showBrowse(show){
@@ -380,9 +426,12 @@ function showBrowse(show){
  $('viewer').hidden=show;$('browse').hidden=!show;
  $('browseToggle').textContent=show?'Back to viewer':'Browse';
  $('browseToggle').setAttribute('aria-expanded',String(show));
- if(show)refreshBrowse();
 }
-$('browseToggle').onclick=()=>showBrowse($('browse').hidden);
+$('browseToggle').onclick=toggleBrowse;
+window.addEventListener('popstate',()=>{
+ if(document.fullscreenElement===view)exitFullscreen();
+ applyNavigation(readNavigation());
+});
 $('search').oninput=renderJobs;
 $('refresh').onclick=()=>{refresh();seasonEpisodes.clear();if(!$('browse').hidden)refreshBrowse()};
 document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
@@ -463,7 +512,7 @@ window.addEventListener('keydown',e=>{
  if(e.key==='Escape'){
   if(e.repeat||e.defaultPrevented||$('retentionDialog').open)return;
   if(document.fullscreenElement===view){e.preventDefault();exitFullscreen()}
-  else if($('browse').hidden){e.preventDefault();showBrowse(true);$('browseToggle').focus()}
+  else{e.preventDefault();toggleBrowse();$('browseToggle').focus()}
   return;
  }
  if(!$('browse').hidden)return;
@@ -476,6 +525,9 @@ window.addEventListener('keydown',e=>{
 let savedRetention=null;
 function clearSelection(message){
  ++requestId;job=null;images=null;sampleIndex=0;
+ if(navigation.comparison){
+  navigation={...navigation,comparison:null};writeNavigation(navigation,true);
+ }
  $('deleteJob').disabled=true;$('title').textContent='Select a comparison';
  $('folder').textContent='';$('metadata').textContent='';$('warning').textContent='';
  $('rawA').hidden=$('rawB').hidden=true;$('samples').replaceChildren();
@@ -567,5 +619,5 @@ $('deleteJob').onclick=async()=>{
  finally{$('deleteJob').disabled=!job;}
 };
 
-restoreViewerPreferences();refresh();
+restoreViewerPreferences();applyNavigation(readNavigation());refresh();
 </script></body></html>
