@@ -16,6 +16,19 @@ A LAN-only comparison viewer for native-resolution still frames. No database, np
    Change port 8097 in compose.yaml if occupied. Set the bind mount to match the actual share. The Compose service defaults to nonroot UID/GID 99:100 (Unraid nobody:users). Set PUID and PGID in a .env file or modify the Compose user setting to match the ownership/permissions of your comparison files. The comparison bind mount must be read/write for retention settings and deletions. The container root filesystem remains read-only. Do not use privileged mode.
 4. Open `http://YOUR-UNRAID-IP:8097` from the LAN. No jobs appear until the first export finishes. Refresh jobs after an encode.
 
+### Sonarr and Radarr metadata
+
+Set the variables for either or both services in your Compose `.env` file or in the viewer container's environment. Use URLs reachable from the viewer container and include any configured URL base such as `/sonarr`.
+
+```dotenv
+SONARR_URL=http://YOUR-UNRAID-IP:8989
+SONARR_API_KEY=your-sonarr-api-key
+RADARR_URL=http://YOUR-UNRAID-IP:7878
+RADARR_API_KEY=your-radarr-api-key
+```
+
+Recreate the viewer with `docker compose up -d --build` after changing the variables. The viewer uses the API keys server-side and serves posters through the viewer URL. Browse works with folder names when metadata is missing. The viewer matches media using the original path in the comparison manifest, or the comparison folder path for older exports. Different mount roots work when the media folder suffix still matches.
+
 IMPORTANT: The viewer has no built-in user authentication; anyone who can access it can delete comparisons or change retention settings. Keep it on a trusted LAN only, or protect it with authenticated Nginx Proxy Manager access and block direct untrusted access to port 8097. Mutation endpoints require a same-origin JSON request with a custom header; this prevents ordinary browser cross-origin requests but is not user authentication.
 
 ## FileFlows changes (based on your Standard Processing flow)
@@ -40,6 +53,8 @@ Job directory format (example with mediaRoot = /data/media):
 
 ## Inspecting frames
 
+Choose **Browse** to navigate through library folders, shows, seasons, and movies. Matched shows and movies display their catalog title, release year, and poster when available. Select a comparison to open it in the viewer.
+
 Select a job and timestamp. Folders mirror the original path relative to mediaRoot. Each leaf uses the original filename and an 8-character GUID suffix (full GUID if the short name already exists). The viewer recursively discovers manifests, including v1 GUID-only and v2 flat named directories, within the mounted comparison root. To upgrade, replace the app files, check compose.yaml host mapping, rebuild with docker compose up -d --build, and replace the FileFlows Function code. If the old root was a separate share, move/copy old job folders to the new comparison root if you want them to remain visible; nothing is migrated automatically. Existing job folder names do not require change. Side-by-side, split slider, original, encoded and absolute RGB difference modes share a viewport. Drag to pan and scroll to zoom. Use 1:1 to map one source image pixel to one physical canvas device pixel (rather than one CSS pixel). Raw PNG links open the actual files without server resizing. Mismatched encoded dimensions are scaled to the original for alignment in the comparison view; a warning is displayed and the raw encoded file remains unmodified.
 
 Keyboard shortcuts: A / B, F (fit), 1 (native pixel scale), left/right arrow (samples). Browser and monitor color management still apply.
@@ -51,7 +66,7 @@ Keyboard shortcuts: A / B, F (fit), 1 (native pixel scale), left/right arrow (sa
 - Select **Prune now** to preview how many completed jobs are past the saved retention period and explicitly confirm permanent deletion. This also works with automatic pruning disabled.
 - Select an individual job and click **Delete comparison**. Confirm the movie/episode name and job path. This removes all frames and the manifest for the selected job, not the original or transcoded media file.
 - The age is the creation timestamp in each completed job's manifest, not the directory last-modified time. Unfinished jobs and invalid timestamps are skipped for automatic cleanup. Unexpected contents, symlinks, and noncanonical paths are refused. Empty parent folders remain. Failed deletions appear in the cleanup result and container log. Manual deletion also refuses directories containing unexpected files.
-- Settings are saved atomically in `/comparisons/.viewer-settings.json` on the host-mounted comparison share. They survive container restarts and rebuilds. Last pruning result is held in memory and resets when the viewer restarts. The comparison data and settings share must be writable by the configured container user.
+- Settings are saved atomically in `/data/comparisons/.viewer-settings.json` on the host-mounted comparison share. They survive container restarts and rebuilds. Last pruning result is held in memory and resets when the viewer restarts. The comparison data and settings share must be writable by the configured container user.
 - Upgrade: replace the app files (including compose.yaml), then run `docker compose up -d --build`. No FileFlows function change is necessary when upgrading from v3.
 
 ## Important limitations

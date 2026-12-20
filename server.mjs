@@ -2,7 +2,9 @@ import http from 'node:http';
 import { promises as fs, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-const root = await fs.realpath(process.env.COMPARISON_ROOT || '/comparisons');
+import { Readable } from 'node:stream';
+import { browseComparisons, fetchPoster } from './media.mjs';
+const root = await fs.realpath(process.env.COMPARISON_ROOT || '/data/comparisons');
 const html = await fs.readFile(new URL('./index.html', import.meta.url));
 const settingsFile = path.join(root,'.viewer-settings.json');
 const hour = 3600000;
@@ -38,7 +40,7 @@ async function manifest(id) {
   if (!Array.isArray(m.samples) || !m.samples.length) throw new Error('Invalid manifest');
   return {...m,id};
 }
-async function discoverJobs() {
+async function discoverJobs(includePaths=false) {
   const jobs=[],pending=[''],candidates=[];
   while(pending.length) {
     const dir=pending.pop();
@@ -59,7 +61,9 @@ async function discoverJobs() {
     for(const item of batch) {
       if(item.status!=='fulfilled') continue;
       const m=item.value;
-      jobs.push({id:m.id,title:m.title,created:m.created,originalBytes:m.originalBytes,encodedBytes:m.encodedBytes,sampleCount:m.samples.length});
+      const job={id:m.id,title:m.title,created:m.created,originalBytes:m.originalBytes,encodedBytes:m.encodedBytes,sampleCount:m.samples.length};
+      if(includePaths) job.relativePath=m.relativePath;
+      jobs.push(job);
     }
   }
   jobs.sort((a,b)=>String(b.created).localeCompare(String(a.created)));
@@ -223,6 +227,18 @@ const server=http.createServer(async(req,res)=>{
     if(req.method!=='GET') return json(res,405,{error:'Method not allowed'});
     if(p==='/') return send(res,200,'text/html; charset=utf-8',html);
     if(p==='/api/jobs') return json(res,200,await discoverJobs());
+    if(p==='/api/browse') return json(res,200,await browseComparisons(await discoverJobs(true)));
+    const poster=p.match(/^\/api\/posters\/(sonarr|radarr)\/([1-9][0-9]*)$/);
+    if(poster) {
+      const image=await fetchPoster(poster[1],Number(poster[2]));
+      if(!image) return send(res,404,'text/plain','Poster unavailable');
+      res.writeHead(200,{...headers,'Content-Type':image.headers.get('content-type'),'Cache-Control':'private, max-age=3600'});
+      const stream=Readable.fromWeb(image.body);
+      stream.on('error',()=>res.destroy());
+      res.on('close',()=>stream.destroy());
+      stream.pipe(res);
+      return;
+    }
     if(p==='/api/settings') return json(res,200,{...settings,lastPrune,warning:settingsWarning});
     if(p==='/api/prune-preview') {
       const plan=await previewPrune();
