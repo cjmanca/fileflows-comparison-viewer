@@ -3,7 +3,8 @@ import { promises as fs, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { browseComparisons, fetchPoster, fetchSeasonEpisodes, listComparisons, stopMediaRequests } from './media.mjs';
+import { browseComparisons, enrichComparisonPage, fetchPoster, fetchSeasonEpisodes, listComparisons, pageComparisons, stopMediaRequests } from './media.mjs';
+import { ComparisonIndex } from './comparison-index.mjs';
 const root = await fs.realpath(process.env.COMPARISON_ROOT || '/data/comparisons');
 const html = await fs.readFile(new URL('./index.html', import.meta.url));
 const settingsFile = path.join(root,'.viewer-settings.json');
@@ -34,41 +35,26 @@ async function safeFile(id, name) {
   if (!stat.isFile()) throw new Error('Not a file');
   return {file, stat};
 }
-async function manifest(id) {
-  const {file, stat}=await safeFile(id,'manifest.json');
+async function manifest(id, source) {
+  const {file, stat}=source||await safeFile(id,'manifest.json');
   if (stat.size > 256 * 1024) throw new Error('Manifest too large');
   const m=JSON.parse(await fs.readFile(file,'utf8'));
   if (!Array.isArray(m.samples) || !m.samples.length) throw new Error('Invalid manifest');
   return {...m,id};
 }
-async function discoverJobs(includePaths=false) {
-  const jobs=[],pending=[''],candidates=[];
-  while(pending.length&&!stopping) {
-    const dir=pending.pop();
-    let entries;
-    try { entries=await fs.readdir(path.join(root,dir),{withFileTypes:true}); }
-    catch { continue; }
-    if(dir && validId(dir) && entries.some(e=>e.name==='manifest.json' && e.isFile())) {
-      candidates.push(dir);
-      continue;
-    }
-    for(const e of entries) {
-      if(e.isDirectory() && validSegment(e.name))
-        pending.push(dir ? dir+'/'+e.name : e.name);
-    }
-  }
-  for(let i=0;i<candidates.length&&!stopping;i+=16) {
-    const batch=await Promise.allSettled(candidates.slice(i,i+16).map(manifest));
-    for(const item of batch) {
-      if(item.status!=='fulfilled') continue;
-      const m=item.value;
-      const job={id:m.id,title:m.title,created:m.created,originalBytes:m.originalBytes,encodedBytes:m.encodedBytes,sampleCount:m.samples.length};
-      if(includePaths) job.relativePath=m.relativePath;
-      jobs.push(job);
-    }
-  }
-  jobs.sort((a,b)=>String(b.created).localeCompare(String(a.created)));
-  return jobs;
+async function indexedManifest(id){
+  const source=await safeFile(id,'manifest.json');
+  if(source.file!==path.join(root,id,'manifest.json'))throw new Error('Noncanonical comparison manifest');
+  return manifest(id,source);
+}
+const comparisonIndex=new ComparisonIndex(root,path.resolve(process.env.COMPARISON_DB||path.join(root,'.viewer-index.sqlite')),
+  {validSegment,validId,readManifest:indexedManifest});
+const hasSavedIndex=comparisonIndex.size>0;
+const startupScan=comparisonIndex.start().catch(()=>{});
+const indexReady=hasSavedIndex?Promise.resolve():startupScan;
+function pageNumber(value,fallback,max){
+  const number=value===null?fallback:Number(value);
+  return Number.isSafeInteger(number)&&number>=0?Math.min(number,max):fallback;
 }
 const defaults={enabled:false,retentionHours:720};
 function validateSettings(s) {
@@ -121,6 +107,7 @@ async function deleteJob(id) {
     await fs.unlink(path.join(directory,e.name));
   }
   await fs.unlink(path.join(directory,'manifest.json'));
+  await comparisonIndex.remove(id);
   // rmdir, not recursive rm: any unexpected new content is preserved.
   await fs.rmdir(directory);
 }
@@ -131,7 +118,8 @@ function oldEnough(job,cutoff) {
 }
 async function previewPrune(retentionHours=settings.retentionHours) {
   const cutoff=Date.now()-retentionHours*hour;
-  const candidates=(await discoverJobs()).filter(j=>oldEnough(j,cutoff));
+  await indexReady;
+  const candidates=comparisonIndex.olderThan(cutoff);
   return {candidates,cutoff:new Date(cutoff).toISOString(),retentionHours};
 }
 async function prune(reason) {
@@ -206,7 +194,7 @@ const server=http.createServer(async(req,res)=>{
   });
   try {
     if(stopping) return send(res,503,'text/plain','Viewer is shutting down',{'Connection':'close'});
-    const p=new URL(req.url,'http://localhost').pathname;
+    const {pathname:p,searchParams:params}=new URL(req.url,'http://localhost');
     if(req.method==='POST') {
       if(!allowedMutation(req)) return json(res,403,{error:'Mutation requires a same-origin JSON request'});
       let body;
@@ -235,8 +223,27 @@ const server=http.createServer(async(req,res)=>{
     }
     if(req.method!=='GET') return json(res,405,{error:'Method not allowed'});
     if(p==='/') return send(res,200,'text/html; charset=utf-8',html);
-    if(p==='/api/jobs') return json(res,200,await listComparisons(await discoverJobs(true)));
-    if(p==='/api/browse') return json(res,200,await browseComparisons(await discoverJobs(true)));
+    if(p==='/api/jobs') {
+      await indexReady;
+      const paged=params.has('limit');
+      if(!paged)return json(res,200,await listComparisons(comparisonIndex.all()));
+      const revision=comparisonIndex.revision;
+      const selected=params.get('selected'),selectedExists=selected?comparisonIndex.has(selected):null;
+      const options={
+        query:(params.get('q')||'').trim().toLowerCase(),
+        offset:pageNumber(params.get('offset'),0,Number.MAX_SAFE_INTEGER),
+        limit:Math.max(1,pageNumber(params.get('limit'),50,250)),
+        anchor:params.get('anchor'),lead:pageNumber(params.get('lead'),0,250),cachedMetadata:params.get('cached')==='1'
+      };
+      const {metadataVersion,...page}=options.query
+        ?await pageComparisons(comparisonIndex.all(),options)
+        :await enrichComparisonPage(comparisonIndex.page(options),options.cachedMetadata);
+      return json(res,200,{...page,revision:`${revision}:${metadataVersion}`,selectedExists});
+    }
+    if(p==='/api/browse') {
+      await indexReady;
+      return json(res,200,await browseComparisons(comparisonIndex.all()));
+    }
     const season=p.match(/^\/api\/episodes\/sonarr\/([1-9][0-9]*)\/(0|[1-9][0-9]{0,2})$/);
     if(season) {
       try {
@@ -261,7 +268,11 @@ const server=http.createServer(async(req,res)=>{
       return json(res,200,{count:plan.candidates.length,cutoff:plan.cutoff,retentionHours:plan.retentionHours});
     }
     const meta=p.match(/^\/api\/jobs\/(.+)$/);
-    if(meta) return json(res,200,await manifest(decodeURIComponent(meta[1])));
+    if(meta){
+      const job=await manifest(decodeURIComponent(meta[1]));
+      const [summary]=await listComparisons([job]);
+      return json(res,200,{...job,filename:summary.filename,browseFolders:summary.browseFolders});
+    }
     const img=p.match(/^\/images\/(.+)\/([^/]+)$/);
     if(img && imageRE.test(img[2])) {
       const id=decodeURIComponent(img[1]);
@@ -291,6 +302,7 @@ async function shutdown(signal) {
   if(stopping)return;
   stopping=true;
   clearInterval(pruneTimer);
+  comparisonIndex.stopWatching();
   console.log('Comparison viewer shutting down after',signal);
 
   const closed=new Promise(resolve=>server.close(resolve));
@@ -301,6 +313,7 @@ async function shutdown(signal) {
 
   // Let queued writes and any deletion already in progress settle before exiting.
   await Promise.all([closed,mutationQueue]);
+  await comparisonIndex.close();
   clearTimeout(drainTimer);
   stopMediaRequests();
   console.log('Comparison viewer stopped');

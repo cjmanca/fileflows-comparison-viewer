@@ -11,6 +11,9 @@ canvas.split-drag{cursor:ew-resize}
 #exitFullscreen{display:none;position:absolute;right:12px;bottom:12px}
 .view:fullscreen #exitFullscreen{display:block}
 .main[hidden]{display:none}
+#jobScroll{flex:1;min-height:0;overflow:auto;overflow-anchor:none}
+#jobs{position:relative}
+#jobs .job{position:absolute;left:0;height:calc(var(--job-row-height) - 8px)}
 .job img{flex:none;width:42px;aspect-ratio:2/3;object-fit:cover;border-radius:4px;background:#080a0c;pointer-events:none}
 .job-copy{flex:1;min-width:0}
 .job-copy>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -43,7 +46,7 @@ canvas.split-drag{cursor:ew-resize}
 <nav id="browseTrail" class="browse-trail" aria-label="Comparison breadcrumb"></nav>
 </header>
 <div class="main" id="viewer">
-<aside class="library" id="library"><input id="search" placeholder="Find a movie or episode"><div id="count" class="meta"></div><div id="jobs"></div></aside>
+<aside class="library" id="library"><input id="search" placeholder="Find a movie or episode"><div id="count" class="meta"></div><div id="jobScroll"><div id="jobs"></div></div></aside>
 <main class="work">
 <div class="bar"><div class="heading" id="title">Select a comparison</div><span class="spacer"></span><button class="danger" id="deleteJob" disabled>Delete comparison</button></div><div class="meta" id="metadata"></div><div class="meta" id="folder" style="overflow-wrap:anywhere;user-select:all"></div>
 <div class="bar" id="samples"></div>
@@ -77,7 +80,7 @@ const splitHandleRadius=16;
 const viewerPreferencesKey='fileflows-comparison-viewer.preferences';
 // Store the device-pixel scale so 1:1 restores correctly at another pixel ratio.
 let preferredZoom=null;
-let jobs=[],job=null,images=null,mode='side',sampleIndex=0,zoom=1,panX=0,panY=0,fitMode=true,requestId=0;
+let job=null,images=null,mode='side',sampleIndex=0,zoom=1,panX=0,panY=0,fitMode=true,requestId=0;
 const bytes=n=>Number.isFinite(n)?(n/1073741824).toFixed(2)+' GiB':'—';
 const time=n=>{const s=Math.floor(n);return [Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(x=>String(x).padStart(2,'0')).join(':')};
 function size(){return {w:canvas.clientWidth,h:canvas.clientHeight,dpr:window.devicePixelRatio||1}}
@@ -208,15 +211,14 @@ function comparisonLines(job){
  return {episodePath,lines:[job.mediaTitle,[seasonLabel,episodeLabel].filter(Boolean).join(' - '),names.join(' / ')||filename]};
 }
 function renderJobs(){
- const q=$('search').value.toLowerCase();
- const list=jobs.filter(j=>[j.mediaTitle,j.filename,j.title,j.folder,j.id].some(value=>String(value||'').toLowerCase().includes(q)));
- const container=$('jobs'),visible=new Set(list.map(j=>j.id)),buttons=new Map();
+ const list=[...jobRows].sort(([a],[b])=>a-b);
+ const container=$('jobs'),visible=new Set(list.map(([,j])=>j.id)),buttons=new Map();
  for(const button of [...container.children]){
   if(visible.has(button.dataset.jobId))buttons.set(button.dataset.jobId,button);
   else{jobEpisodeObserver.unobserve(button);button.remove()}
  }
- $('count').textContent=list.length+' completed comparison jobs';
- list.forEach((j,index)=>{
+ container.style.height=(jobTotal??0)*jobRowHeight+'px';
+ list.forEach(([position,j],index)=>{
   let button=buttons.get(j.id);
   if(!button){
    button=document.createElement('button');button.className='job';button.dataset.jobId=j.id;
@@ -239,6 +241,7 @@ function renderJobs(){
   });
   button.title=lines.filter(Boolean).join('\n');
   button.classList.toggle('active',job?.id===j.id);
+  button.style.top=position*jobRowHeight+'px';
   if(container.children[index]!==button)container.insertBefore(button,container.children[index]||null);
   if(button.dataset.episodePath!==episodePath){
    jobEpisodeObserver.unobserve(button);
@@ -247,31 +250,94 @@ function renderJobs(){
   }
  });
 }
-let jobsRequest=0,jobsRefreshing=false,jobsSnapshot='';
+const jobRowHeight=84,jobPrefetch=25,jobRetention=50;
+const jobScroll=$('jobScroll'),jobRows=new Map();
+$('jobs').style.setProperty('--job-row-height',jobRowHeight+'px');
+let jobsRequest=0,jobsRefreshing=false,jobsSnapshot='',jobTotal=null,jobQuery='';
+let windowRequest=null,scrollTimer=null,searchTimer=null;
+let lastJobViewport={first:0,end:1};
 const noComparisons='No completed comparisons found.';
 const jobsRefreshError='Could not refresh comparisons.';
+
+function jobViewport(){
+ if(navigation.browse)return lastJobViewport;
+ const first=Math.floor(jobScroll.scrollTop/jobRowHeight);
+ const end=Math.max(first+1,Math.ceil((jobScroll.scrollTop+jobScroll.clientHeight)/jobRowHeight));
+ return lastJobViewport={first,end};
+}
+function trimJobRows({first,end}){
+ let removed=false;
+ for(const index of jobRows.keys()){
+  if(index<first-jobRetention||index>=end+jobRetention||index>=jobTotal){jobRows.delete(index);removed=true}
+ }
+ return removed;
+}
+async function requestJobs(offset,limit,extra={},signal){
+ const params=new URLSearchParams({offset,limit,q:jobQuery,...extra});
+ const timeout=AbortSignal.timeout(30000);
+ const response=await fetch('/api/jobs?'+params,{signal:signal?AbortSignal.any([signal,timeout]):timeout});
+ if(!response.ok)throw Error(jobsRefreshError);
+ return response.json();
+}
+function mergeJobPage(page){
+ jobTotal=page.total;
+ page.items.forEach((item,index)=>jobRows.set(page.offset+index,item));
+}
+function scheduleJobWindow(){
+ clearTimeout(scrollTimer);
+ scrollTimer=setTimeout(updateJobWindow,65);
+}
+async function updateJobWindow(){
+ if(navigation.browse||document.hidden||jobTotal===null)return;
+ const range=jobViewport();
+ if(trimJobRows(range))renderJobs();
+ if(jobsRefreshing||windowRequest)return;
+ const start=Math.max(0,range.first-jobPrefetch),end=Math.min(jobTotal,range.end+jobPrefetch);
+ let first=start,last=end;
+ while(first<end&&jobRows.has(first))first++;
+ if(first===end)return;
+ while(last>first&&jobRows.has(last-1))last--;
+ const request=jobsRequest,controller=new AbortController();
+ windowRequest=controller;
+ try{
+  const page=await requestJobs(first,last-first,{cached:'1'},controller.signal);
+  if(controller.signal.aborted||request!==jobsRequest)return;
+  if(page.revision!==jobsSnapshot){await refresh(true);return}
+  mergeJobPage(page);trimJobRows(jobViewport());renderJobs();
+  const current=jobViewport();
+  if(range.first!==current.first||range.end!==current.end||page.items.length<last-first)scheduleJobWindow();
+ }catch{}finally{if(windowRequest===controller)windowRequest=null}
+}
 async function refresh(background=false){
  if(background&&(document.hidden||jobsRefreshing))return;
  const request=++jobsRequest,selected=job;
+ if(windowRequest){windowRequest.abort();windowRequest=null}
  jobsRefreshing=true;
+ const scrollTop=jobScroll.scrollTop,{first,end}=jobViewport();
+ const start=Math.max(0,first-jobPrefetch),lead=first-start;
+ const anchor=first?jobRows.get(first)?.id:null;
+ const extra={};
+ if(anchor){extra.anchor=anchor;extra.lead=lead}
+ if(selected)extra.selected=selected.id;
  try{
-  const response=await fetch('/api/jobs',background?{signal:AbortSignal.timeout(30000)}:undefined);
-  if(!response.ok)throw Error('Cannot read jobs');
-  const next=await response.json();
+  const page=await requestJobs(start,end+jobPrefetch-start,extra);
   if(request!==jobsRequest)return;
-  const snapshot=JSON.stringify(next);
-  if(snapshot!==jobsSnapshot){
-   jobsSnapshot=snapshot;jobs=next;
-   renderJobs();
-   renderViewerBreadcrumb();
+  if(page.revision!==jobsSnapshot||page.total!==jobTotal)jobRows.clear();
+  jobsSnapshot=page.revision;
+  mergeJobPage(page);
+  $('count').textContent=jobTotal+(jobQuery?' matching comparison jobs':' completed comparison jobs');
+  renderJobs();
+  if(!navigation.browse&&anchor&&page.anchorIndex>=0&&Math.abs(jobScroll.scrollTop-scrollTop)<1){
+   jobScroll.scrollTop=scrollTop+(page.anchorIndex-first)*jobRowHeight;
   }
-  if(job&&job===selected&&!jobs.some(j=>j.id===job.id))clearSelection('Comparison is no longer available.');
+  if(trimJobRows(jobViewport()))renderJobs();
+  if(job&&job===selected&&page.selectedExists===false)clearSelection('Comparison is no longer available.');
   const status=$('status');
-  if(!jobs.length&&!navigation.comparison)status.textContent=noComparisons;
+  if(!jobTotal&&!jobQuery&&!navigation.comparison)status.textContent=noComparisons;
   else if(!navigation.comparison&&[noComparisons,jobsRefreshError].includes(status.textContent))status.textContent='Waiting for selection';
   if(background&&navigation.browse&&browseJobsSnapshot!==jobsSnapshot)await refreshBrowse(true);
  }catch{if(!background&&request===jobsRequest&&!navigation.comparison)$('status').textContent=jobsRefreshError}
- finally{if(request===jobsRequest)jobsRefreshing=false}
+ finally{if(request===jobsRequest){jobsRefreshing=false;scheduleJobWindow()}}
 }
 
 let browseData=null,browseRequest=0,browseJobsSnapshot=null,browseRefreshing=false;
@@ -284,7 +350,7 @@ const jobEpisodeObserver=new IntersectionObserver(entries=>{
   const path=target.dataset.episodePath;
   if(isIntersecting&&path&&!seasonEpisodes.has(path))loadSeasonEpisodes(path);
  }
-},{root:$('library'),rootMargin:'120px 0px'});
+},{root:jobScroll,rootMargin:'120px 0px'});
 let activeSeasonPath=null;
 function cancelBrowseSelection(){
  clearTimeout(browseSelectionTimer);browseSelectionTimer=null;
@@ -322,7 +388,7 @@ function applyNavigation(next,focusFolder=false){
  if(previous.browse!==next.browse)showBrowse(next.browse);
  if(previous.comparison!==next.comparison){
   if(next.comparison)openJob(next.comparison);
-  else clearSelection(jobs.length?'Waiting for selection':noComparisons);
+  else clearSelection(jobTotal||jobQuery?'Waiting for selection':noComparisons);
  }
  if(next.browse){
   renderBrowse(focusFolder);
@@ -357,7 +423,7 @@ function renderViewerBreadcrumb(){
  if(navigation.browse)return;
  const id=navigation.comparison;
  if(!id){renderBreadcrumb([],'Viewer');return}
- const summary=jobs.find(entry=>entry.id===id);
+ const summary=job?.id===id?job:[...jobRows.values()].find(entry=>entry.id===id);
  const relative=typeof job?.relativePath==='string'?job.relativePath:'';
  const segments=relative.split(/[\\/]+/).filter(Boolean);
  const validRelative=segments.length&&!/^(?:[\\/]|[A-Za-z]:)/.test(relative)&&segments.every(name=>name!=='.'&&name!=='..');
@@ -541,7 +607,17 @@ window.addEventListener('popstate',()=>{
  if(document.fullscreenElement===view)exitFullscreen();
  applyNavigation(readNavigation());
 });
-$('search').oninput=renderJobs;
+$('search').oninput=()=>{
+ clearTimeout(searchTimer);
+ searchTimer=setTimeout(()=>{
+  const query=$('search').value.trim().toLowerCase();
+  if(query===jobQuery)return;
+  jobQuery=query;jobTotal=null;jobRows.clear();jobScroll.scrollTop=0;
+  $('count').textContent='Searching comparisons…';renderJobs();refresh();
+ },180);
+};
+jobScroll.addEventListener('scroll',scheduleJobWindow,{passive:true});
+new ResizeObserver(scheduleJobWindow).observe(jobScroll);
 $('refresh').onclick=async()=>{
  await refresh();seasonEpisodes.clear();
  for(const button of $('jobs').children){

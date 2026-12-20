@@ -111,9 +111,15 @@ function matchPath(index, location, depth) {
   return best;
 }
 
+let indexedCatalogs=[], indexes=null,metadataVersion=0;
 async function mediaIndexes() {
-  const records = (await Promise.all([...services].map(([key, service]) => catalog(key, service)))).flat();
-  return {folders:indexPaths(records, 'folder'),files:indexPaths(records, 'file')};
+  const catalogs=await Promise.all([...services].map(([key, service]) => catalog(key, service)));
+  if(!indexes||catalogs.some((records,i)=>records!==indexedCatalogs[i])){
+    indexedCatalogs=catalogs;
+    const records=catalogs.flat();
+    indexes={folders:indexPaths(records,'folder'),files:indexPaths(records,'file'),version:++metadataVersion};
+  }
+  return indexes;
 }
 
 function matchComparison({relativePath, id, title}, indexes) {
@@ -146,27 +152,52 @@ function comparisonFolders({folders, fileMedia, folderMatch}) {
   return trail;
 }
 
+function comparisonSummary({relativePath, ...job}, indexes) {
+  const match = matchComparison({...job, relativePath}, indexes);
+  const {folders, fileMedia, folderMatch, filename} = match;
+  const media = fileMedia || folderMatch.media;
+  const seriesId = media?.key.startsWith('sonarr:') ? Number(media.key.slice(7)) : null;
+  const seasonFolder = seriesId ? folders.findLast(name => seasonNumber(name) !== null) : null;
+  return {...job,
+    filename:filename || job.title || job.id.split('/').at(-1).replace(/ -- [a-f0-9-]+$/i,''),
+    folder:media ? null : folders.join('/'),
+    browseFolders:comparisonFolders(match).map(({name,key,media}) => ({
+      name,key,media:media ? {title:media.title,year:media.year} : undefined
+    })),
+    mediaTitle:media?.title || null,
+    seriesId,
+    season:seasonFolder ? seasonNumber(seasonFolder) : null,
+    poster:media?.poster || null
+  };
+}
+
 export async function listComparisons(jobs) {
   if (!jobs.length) return jobs;
   const indexes = await mediaIndexes();
-  return jobs.map(({relativePath, ...job}) => {
-    const match = matchComparison({...job, relativePath}, indexes);
-    const {folders, fileMedia, folderMatch, filename} = match;
-    const media = fileMedia || folderMatch.media;
-    const seriesId = media?.key.startsWith('sonarr:') ? Number(media.key.slice(7)) : null;
-    const seasonFolder = seriesId ? folders.findLast(name => seasonNumber(name) !== null) : null;
-    return {...job,
-      filename:filename || job.title || job.id.split('/').at(-1).replace(/ -- [a-f0-9-]+$/i,''),
-      folder:media ? null : folders.join('/'),
-      browseFolders:comparisonFolders(match).map(({name,key,media}) => ({
-        name,key,media:media ? {title:media.title,year:media.year} : undefined
-      })),
-      mediaTitle:media?.title || null,
-      seriesId,
-      season:seasonFolder ? seasonNumber(seasonFolder) : null,
-      poster:media?.poster || null
-    };
-  });
+  return jobs.map(job=>comparisonSummary(job,indexes));
+}
+
+function enrichPage(page, lookup) {
+  return {...page,items:page.items.map(job=>comparisonSummary(job,lookup)),metadataVersion:lookup.version};
+}
+
+export async function enrichComparisonPage(page,cachedMetadata) {
+  if(!page.total)return {...page,metadataVersion:0};
+  const lookup=cachedMetadata&&indexes?indexes:await mediaIndexes();
+  return enrichPage(page,lookup);
+}
+
+export async function pageComparisons(jobs,{query,offset,limit,anchor,lead,cachedMetadata}) {
+  if(!jobs.length)return {items:[],total:0,offset:0,anchorIndex:-1,metadataVersion:0};
+  const lookup=cachedMetadata&&indexes?indexes:await mediaIndexes();
+  const matched=query?jobs.filter(job=>{
+    if([job.title,job.id,job.relativePath].some(value=>String(value||'').toLowerCase().includes(query)))return true;
+    const {fileMedia,folderMatch}=matchComparison(job,lookup);
+    return (fileMedia||folderMatch.media)?.title.toLowerCase().includes(query);
+  }):jobs;
+  const anchorIndex=anchor?matched.findIndex(job=>job.id===anchor):-1;
+  const start=Math.max(0,Math.min(anchorIndex<0?offset:anchorIndex-lead,Math.max(0,matched.length-limit)));
+  return enrichPage({items:matched.slice(start,start+limit),total:matched.length,offset:start,anchorIndex},lookup);
 }
 
 export async function browseComparisons(jobs) {

@@ -1,6 +1,6 @@
 # Encode comparison viewer for FileFlows
 
-A LAN-only comparison viewer for native-resolution still frames. No database, npm dependencies, GPU or media-library mount is needed in the viewer. FileFlows exports independent PNG pairs and a manifest to a shared directory. The viewer enumerates completed manifests.
+A LAN-only comparison viewer for native-resolution still frames. The viewer uses a built-in SQLite database and needs no separate database service, npm dependencies, GPU, or media-library mount. FileFlows exports independent PNG pairs and a manifest to a shared directory. The viewer indexes completed manifests.
 
 ## Install on Unraid
 
@@ -14,7 +14,9 @@ A LAN-only comparison viewer for native-resolution still frames. No database, np
    ```
 
    Change port 8097 in compose.yaml if occupied. Set the bind mount to match the actual share. The Compose service defaults to nonroot UID/GID 99:100 (Unraid nobody:users). Set PUID and PGID in a .env file or modify the Compose user setting to match the ownership/permissions of your comparison files. The comparison bind mount must be read/write for retention settings and deletions. The container root filesystem remains read-only. Do not use privileged mode.
-4. Open `http://YOUR-UNRAID-IP:8097` from the LAN. Completed comparisons appear automatically. The viewer checks every 15 seconds while its tab is visible and checks again when you return to it.
+4. Open `http://YOUR-UNRAID-IP:8097` from the LAN. Completed comparisons appear automatically. The viewer checks every 15 seconds while its tab is visible and checks again when you return to it. The comparison list loads nearby rows as you scroll, and search covers the whole library.
+
+The database persists as `/data/comparisons/.viewer-index.sqlite` in the container's comparison mount. Set `COMPARISON_DB` to a file on another writable mounted volume to store it elsewhere. The viewer reconciles the full folder tree on startup and every 24 hours. Between scans it watches folders for published manifests and directory changes. Refresh, Browse, search, and retention previews read the database. If the mount misses filesystem notifications, the next daily scan catches up.
 
 ### Sonarr and Radarr metadata
 
