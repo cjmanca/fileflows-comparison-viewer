@@ -143,13 +143,34 @@ export async function browseComparisons(jobs) {
       }
       current = current.folders.get(fileMedia.key);
     }
-    current.jobs.push(job);
+    current.jobs.push(hasRelativePath ? {...job, filename:original.at(-1)} : job);
   }
   function serialize({name, key, folders, jobs, media}) {
     return {name, key, media, folders:[...folders.values()].map(serialize), jobs};
   }
   const unavailable = [...services.values()].filter(s => s.configured && (!s.base || s.failed)).map(s => s.name);
   return {root:serialize(root), unavailable};
+}
+
+export async function fetchSeasonEpisodes(seriesId, season) {
+  const service=services.get('sonarr');
+  const records=await catalog('sonarr',service);
+  if(!records.some(record=>record.id===seriesId))return null;
+  const query=new URLSearchParams({seriesId,seasonNumber:season,includeEpisodeFile:'true'});
+  const response=await request(service,`episode?${query}`);
+  if(!response.ok){
+    await response.body?.cancel();
+    throw new Error('Sonarr episode request failed');
+  }
+  const episodes=await response.json();
+  if(!Array.isArray(episodes))throw new Error('Invalid Sonarr episode data');
+  return episodes.filter(episode=>episode?.seasonNumber===season&&Number.isSafeInteger(episode.episodeNumber))
+    .map(episode=>({
+      number:episode.episodeNumber,
+      title:typeof episode.title==='string'?episode.title.trim():'',
+      absoluteNumber:Number.isSafeInteger(episode.absoluteEpisodeNumber)?episode.absoluteEpisodeNumber:null,
+      filename:parts(episode.episodeFile?.relativePath||episode.episodeFile?.path).at(-1)||''
+    }));
 }
 
 export async function fetchPoster(key, id) {
