@@ -63,14 +63,41 @@ const $=id=>document.getElementById(id);
 const canvas=$('canvas'),ctx=canvas.getContext('2d'),wipe=$('wipe');
 const view=$('view'),fullscreenButton=$('fullscreen');
 const splitHandleRadius=16;
+const viewerPreferencesKey='fileflows-comparison-viewer.preferences';
+// Store the device-pixel scale so 1:1 restores correctly at another pixel ratio.
+let preferredZoom=null;
 let jobs=[],job=null,images=null,mode='side',sampleIndex=0,zoom=1,panX=0,panY=0,fitMode=true,requestId=0;
 const bytes=n=>Number.isFinite(n)?(n/1073741824).toFixed(2)+' GiB':'—';
 const time=n=>{const s=Math.floor(n);return [Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(x=>String(x).padStart(2,'0')).join(':')};
 function size(){return {w:canvas.clientWidth,h:canvas.clientHeight,dpr:window.devicePixelRatio||1}}
+function saveViewerPreferences(){
+ try{localStorage.setItem(viewerPreferencesKey,JSON.stringify({mode,split:wipe.valueAsNumber,zoom:preferredZoom}))}catch{}
+}
+function restoreViewerPreferences(){
+ try{
+  const saved=JSON.parse(localStorage.getItem(viewerPreferencesKey));
+  if([...document.querySelectorAll('[data-mode]')].some(b=>b.dataset.mode===saved?.mode))mode=saved.mode;
+  if(Number.isFinite(saved?.split)&&saved.split>=0&&saved.split<=100)wipe.valueAsNumber=saved.split;
+  if(Number.isFinite(saved?.zoom)&&saved.zoom>0)preferredZoom=saved.zoom;
+ }catch{}
+ applyPreferredZoom();setMode(mode);
+}
 function fitZoom(){if(!images)return 1;const {w,h}=size();return Math.min((mode==='side'?w/2:w)/images[0].naturalWidth,h/images[0].naturalHeight)}
 function fit(){fitMode=true;panX=panY=0;zoom=fitZoom();draw()}
+function selectFit(){
+ if(!windowedView){preferredZoom=null;saveViewerPreferences()}
+ fit();
+}
+const clampZoom=z=>Math.max(.005,Math.min(32,z));
+function applyPreferredZoom(){
+ if(preferredZoom===null){fit();return}
+ fitMode=false;
+ panX=panY=0;
+ zoom=clampZoom(preferredZoom/size().dpr);
+ draw();
+}
 function changeZoom(z,anchor){
- const nextZoom=Math.max(.005,Math.min(32,z));
+ const nextZoom=clampZoom(z);
  if(anchor&&zoom>0){
   const {w,h}=size();
   const centerX=mode==='side'?(anchor.x<w/2?w/4:3*w/4):w/2;
@@ -80,9 +107,17 @@ function changeZoom(z,anchor){
  }
  fitMode=false;
  zoom=nextZoom;
+ if(!windowedView){preferredZoom=zoom*size().dpr;saveViewerPreferences()}
  draw();
 }
-function setMode(m){mode=m;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===m));$('wipeLabel').hidden=m!=='wipe';canvas.classList.remove('split-drag');if(fitMode)fit();else draw()}
+function setMode(m){
+ const changed=mode!==m;
+ mode=m;
+ document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===m));
+ $('wipeLabel').hidden=m!=='wipe';canvas.classList.remove('split-drag');
+ if(changed)saveViewerPreferences();
+ if(fitMode)fit();else draw();
+}
 function splitPosition(width){return width*wipe.valueAsNumber/100}
 function drawSplitHandle(x,y){
  ctx.fillStyle='#84d7c4';ctx.beginPath();ctx.arc(x,y,splitHandleRadius,0,2*Math.PI);ctx.fill();
@@ -129,7 +164,7 @@ async function loadSample(index){
   const [x,y]=pair;
   $('status').textContent='Original '+x.naturalWidth+' × '+x.naturalHeight+' · Encoded '+y.naturalWidth+' × '+y.naturalHeight+' · '+time(s.timestamp);
   $('warning').textContent=(x.naturalWidth!==y.naturalWidth||x.naturalHeight!==y.naturalHeight?'Dimensions differ: encoded view is scaled to match the original; use raw PNG links for native inspection. ':'')+(job.note||'');
-  fit();
+  if(windowedView)fit();else applyPreferredZoom();
  }catch(e){if(current===requestId)$('status').textContent=e.message}
 }
 async function openJob(id){
@@ -273,7 +308,8 @@ $('browseToggle').onclick=()=>showBrowse($('browse').hidden);
 $('search').oninput=renderJobs;
 $('refresh').onclick=()=>{refresh();if(!$('browse').hidden)refreshBrowse()};
 document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
-$('fit').onclick=fit;$('one').onclick=()=>changeZoom(1/size().dpr);$('minus').onclick=()=>changeZoom(zoom/1.25);$('plus').onclick=()=>changeZoom(zoom*1.25);wipe.oninput=draw;
+$('fit').onclick=selectFit;$('one').onclick=()=>changeZoom(1/size().dpr);$('minus').onclick=()=>changeZoom(zoom/1.25);$('plus').onclick=()=>changeZoom(zoom*1.25);
+wipe.oninput=()=>{saveViewerPreferences();draw()};
 let windowedView=null;
 fullscreenButton.disabled=!document.fullscreenEnabled;
 fullscreenButton.onclick=enterFullscreen;
@@ -295,7 +331,7 @@ document.addEventListener('fullscreenchange',()=>{
  }else if(windowedView){
   const previous=windowedView;
   windowedView=null;
-  if(previous.fitMode||previous.images!==images||previous.mode!==mode)fit();
+  if(previous.fitMode||previous.images!==images||previous.mode!==mode)applyPreferredZoom();
   else{
    ({fitMode,zoom,panX,panY}=previous);
    draw();
@@ -339,6 +375,7 @@ canvas.onpointermove=e=>{
 };
 canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=e=>{
  if(drag?.pointerId!==e.pointerId)return;
+ if(drag.split)saveViewerPreferences();
  drag=null;
  canvas.classList.toggle('split-drag',e.type==='pointerup'&&overSplit(e));
 };
@@ -354,7 +391,7 @@ window.addEventListener('keydown',e=>{
  if(!$('browse').hidden)return;
  if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;
  const k=e.key.toLowerCase();
- if(k==='a')setMode('a');else if(k==='b')setMode('b');else if(k==='f')fit();else if(k==='1')changeZoom(1/size().dpr);else if(k==='arrowleft')loadSample(sampleIndex-1);else if(k==='arrowright')loadSample(sampleIndex+1);else return;
+ if(k==='a')setMode('a');else if(k==='b')setMode('b');else if(k==='f')selectFit();else if(k==='1')changeZoom(1/size().dpr);else if(k==='arrowleft')loadSample(sampleIndex-1);else if(k==='arrowright')loadSample(sampleIndex+1);else return;
  e.preventDefault();
 });
 
@@ -452,5 +489,5 @@ $('deleteJob').onclick=async()=>{
  finally{$('deleteJob').disabled=!job;}
 };
 
-setMode('side');refresh();
+restoreViewerPreferences();refresh();
 </script></body></html>
