@@ -17,8 +17,10 @@ canvas.split-drag{cursor:ew-resize}
 .job-copy>:first-child{font-weight:650}
 .job-copy>[hidden]{display:none}
 .browse{flex:1;min-height:0;overflow:auto;padding:clamp(14px,3vw,32px)}
-.browse-trail{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--muted);margin-bottom:16px}
-.browse-trail button{padding:6px 10px}
+.app-header{display:block}
+.app-toolbar{display:flex;align-items:center;gap:16px}
+.browse-trail{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--muted);margin-top:10px}
+.browse-trail button{padding:6px 10px;max-width:100%;overflow-wrap:anywhere}
 .browse-trail [aria-current]{color:var(--text);font-weight:650;overflow-wrap:anywhere}
 .browse-heading:not([hidden]){display:flex;align-items:flex-start;gap:clamp(12px,3vw,24px);margin-bottom:20px;padding:clamp(12px,3vw,22px);border:1px solid var(--border);border-radius:8px;background:var(--panel)}
 .browse-heading img{flex:none;width:clamp(72px,18vw,140px);aspect-ratio:2/3;object-fit:cover;border-radius:6px;background:#080a0c}
@@ -33,10 +35,13 @@ canvas.split-drag{cursor:ew-resize}
 .browse-card img{display:block;width:100%;aspect-ratio:2/3;object-fit:cover;background:#080a0c}
 .browse-card span{display:block;padding:10px 12px;font-weight:650}
 .browse-card small{display:block;color:var(--muted);padding:0 12px 10px}
-@media(max-width:550px){header{gap:8px;flex-wrap:wrap}}
+@media(max-width:550px){.app-toolbar{gap:8px;flex-wrap:wrap}}
 </style></head>
 <body>
-<header><h1>Encode comparison</h1><button id="browseToggle" aria-controls="browse" aria-expanded="false">Browse</button><span class="spacer"></span><button id="refresh">Refresh jobs</button><button id="retention">Retention &amp; cleanup</button></header>
+<header class="app-header">
+<div class="app-toolbar"><h1>Encode comparison</h1><button id="browseToggle" aria-controls="browse" aria-expanded="false">Browse</button><span class="spacer"></span><button id="refresh">Refresh jobs</button><button id="retention">Retention &amp; cleanup</button></div>
+<nav id="browseTrail" class="browse-trail" aria-label="Comparison breadcrumb"></nav>
+</header>
 <div class="main" id="viewer">
 <aside class="library" id="library"><input id="search" placeholder="Find a movie or episode"><div id="count" class="meta"></div><div id="jobs"></div></aside>
 <main class="work">
@@ -52,7 +57,6 @@ canvas.split-drag{cursor:ew-resize}
 <div class="hint">Scroll to zoom · Drag the split divider to compare · Drag elsewhere to pan · Space cycles Side by side, Split slider, and Difference · A/B to toggle · F to fit · 1 for one image pixel per device pixel · ←/→ to change sample. Difference mode is absolute RGB difference of the rendered frames, not a perceptual score.</div>
 </main></div>
 <main class="browse" id="browse" aria-label="Browse comparisons" hidden>
-<nav id="browseTrail" class="browse-trail" aria-label="Comparison folders"></nav>
 <section id="browseHeading" class="browse-heading" aria-labelledby="browseHeadingTitle" hidden></section>
 <p id="browseStatus" class="meta" role="status"></p>
 <div id="browseGrid" class="browse-grid"></div>
@@ -176,9 +180,11 @@ async function loadSample(index){
 }
 async function openJob(id){
  const current=++requestId;images=null;job=null;$('deleteJob').disabled=true;draw();$('rawA').hidden=$('rawB').hidden=true;$('samples').replaceChildren();$('status').textContent='Loading job…';
+ renderViewerBreadcrumb();
  try{
   const res=await fetch('/api/jobs/'+encodeURIComponent(id));if(!res.ok)throw Error('Job is unavailable');const loaded=await res.json();if(current!==requestId)return;
   job=loaded;$('deleteJob').disabled=false;$('title').textContent=job.title||id;$('folder').textContent='Folder: '+job.id;
+  renderViewerBreadcrumb();
   const saved=job.originalBytes>0?100*(1-job.encodedBytes/job.originalBytes):null;
   $('metadata').textContent=bytes(job.originalBytes)+' → '+bytes(job.encodedBytes)+(Number.isFinite(saved)?' · '+saved.toFixed(1)+'% smaller':'')+' · '+String(job.created||'');
   $('samples').replaceChildren(...job.samples.map((s,i)=>{const b=document.createElement('button');b.textContent=time(s.timestamp);b.onclick=()=>loadSample(i);return b}));
@@ -257,6 +263,7 @@ async function refresh(background=false){
   if(snapshot!==jobsSnapshot){
    jobsSnapshot=snapshot;jobs=next;
    renderJobs();
+   renderViewerBreadcrumb();
   }
   if(job&&job===selected&&!jobs.some(j=>j.id===job.id))clearSelection('Comparison is no longer available.');
   const status=$('status');
@@ -318,9 +325,9 @@ function applyNavigation(next,focusFolder=false){
   else clearSelection(jobs.length?'Waiting for selection':noComparisons);
  }
  if(next.browse){
-  if(browseData)renderBrowse(focusFolder);
+  renderBrowse(focusFolder);
   if(!previous.browse||!browseData)refreshBrowse();
- }
+ }else renderViewerBreadcrumb();
 }
 function navigate(next,focusFolder=false){
  writeNavigation(next);
@@ -330,6 +337,33 @@ function toggleBrowse(){navigate({...navigation,browse:!navigation.browse})}
 function browseTitle(item){
  if(!item.media)return item.name||item.title||item.id;
  return item.media.title+(item.media.year?' ('+item.media.year+')':'');
+}
+function renderBreadcrumb(folders,leaf,focusCurrent=false){
+ const trail=$('browseTrail');
+ const crumbs=[{name:'Browse'},...folders];
+ if(leaf)crumbs.push({name:leaf});
+ trail.replaceChildren();
+ crumbs.forEach((item,index)=>{
+  if(index){const divider=document.createElement('span');divider.textContent='/';divider.setAttribute('aria-hidden','true');trail.append(divider)}
+  const current=index===crumbs.length-1;
+  const crumb=document.createElement(current?'span':'button');crumb.textContent=browseTitle(item);
+  if(current){crumb.setAttribute('aria-current','page');crumb.tabIndex=-1}
+  else crumb.onclick=()=>navigate({...navigation,browse:true,folders:folders.slice(0,index).map(folder=>folder.key)},true);
+  trail.append(crumb);
+  if(current&&focusCurrent)crumb.focus();
+ });
+}
+function renderViewerBreadcrumb(){
+ if(navigation.browse)return;
+ const id=navigation.comparison;
+ if(!id){renderBreadcrumb([],'Viewer');return}
+ const summary=jobs.find(entry=>entry.id===id);
+ const relative=typeof job?.relativePath==='string'?job.relativePath:'';
+ const segments=relative.split(/[\\/]+/).filter(Boolean);
+ const validRelative=segments.length&&!/^(?:[\\/]|[A-Za-z]:)/.test(relative)&&segments.every(name=>name!=='.'&&name!=='..');
+ const folders=summary?.browseFolders||(validRelative?segments:id.split('/')).slice(0,-1).map(name=>({name,key:'folder:'+name}));
+ const filename=summary?.filename||(validRelative?segments.at(-1):job?.title||id.split('/').at(-1));
+ renderBreadcrumb(folders,String(filename));
 }
 function posterImage(source,lazy=false){
  const image=document.createElement('img');image.alt='';
@@ -448,8 +482,8 @@ function renderBrowseHeading(ancestors){
 }
 function renderBrowse(focusCurrent=false,verifyPath=false){
  cancelBrowseSelection();
- const trail=$('browseTrail'),grid=$('browseGrid');
- if(!browseData){trail.replaceChildren();grid.replaceChildren();return}
+ const grid=$('browseGrid');
+ if(!browseData){renderBreadcrumb([],null,focusCurrent);grid.replaceChildren();return}
  let current=browseData.root;
  const ancestors=[current];
  for(const key of navigation.folders){
@@ -462,16 +496,7 @@ function renderBrowse(focusCurrent=false,verifyPath=false){
   writeNavigation(navigation,true);
  }
  renderBrowseHeading(ancestors);
- trail.replaceChildren();
- ancestors.forEach((folder,index)=>{
-  if(index){const divider=document.createElement('span');divider.textContent='/';divider.setAttribute('aria-hidden','true');trail.append(divider)}
-  const crumb=document.createElement(index===ancestors.length-1?'span':'button');
-  crumb.textContent=browseTitle(folder);
-  if(index===ancestors.length-1){crumb.setAttribute('aria-current','page');crumb.tabIndex=-1}
-  else crumb.onclick=()=>navigate({...navigation,folders:navigation.folders.slice(0,index)},true);
-  trail.append(crumb);
-  if(focusCurrent&&index===ancestors.length-1)crumb.focus();
- });
+ renderBreadcrumb(ancestors.slice(1),null,focusCurrent);
  const folders=[...current.folders].sort((a,b)=>browseTitle(a).localeCompare(browseTitle(b),undefined,{numeric:true}));
  const cards=folders.map(folder=>browseCard(folder,'Folder',()=>navigate({
   ...navigation,folders:[...ancestors.slice(1).map(parent=>parent.key),folder.key]
@@ -626,6 +651,7 @@ function clearSelection(message){
  }
  $('deleteJob').disabled=true;$('title').textContent='Select a comparison';
  $('folder').textContent='';$('metadata').textContent='';$('warning').textContent='';
+ renderViewerBreadcrumb();
  $('rawA').hidden=$('rawB').hidden=true;$('samples').replaceChildren();
  $('status').textContent=message||'Waiting for selection';draw();renderJobs();
 }

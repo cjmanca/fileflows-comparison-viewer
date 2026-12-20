@@ -139,17 +139,28 @@ function seasonNumber(name) {
   return match ? Number(match[1]) : null;
 }
 
+function comparisonFolders({folders, fileMedia, folderMatch}) {
+  const trail = folders.map((name,index) => ({name, key:`folder:${name}`, media:index===folderMatch.index ? folderMatch.media : undefined}));
+  // Movies stored directly in a library folder still get their own Browse entry.
+  if (!folderMatch.media && fileMedia) trail.push({name:fileMedia.title, key:fileMedia.key, media:fileMedia});
+  return trail;
+}
+
 export async function listComparisons(jobs) {
   if (!jobs.length) return jobs;
   const indexes = await mediaIndexes();
   return jobs.map(({relativePath, ...job}) => {
-    const {folders, fileMedia, folderMatch, filename} = matchComparison({...job, relativePath}, indexes);
+    const match = matchComparison({...job, relativePath}, indexes);
+    const {folders, fileMedia, folderMatch, filename} = match;
     const media = fileMedia || folderMatch.media;
     const seriesId = media?.key.startsWith('sonarr:') ? Number(media.key.slice(7)) : null;
     const seasonFolder = seriesId ? folders.findLast(name => seasonNumber(name) !== null) : null;
     return {...job,
       filename:filename || job.title || job.id.split('/').at(-1).replace(/ -- [a-f0-9-]+$/i,''),
       folder:media ? null : folders.join('/'),
+      browseFolders:comparisonFolders(match).map(({name,key,media}) => ({
+        name,key,media:media ? {title:media.title,year:media.year} : undefined
+      })),
       mediaTitle:media?.title || null,
       seriesId,
       season:seasonFolder ? seasonNumber(seasonFolder) : null,
@@ -163,26 +174,17 @@ export async function browseComparisons(jobs) {
   const makeFolder = (name, key = `folder:${name}`) => ({name, key, folders:new Map(), jobs:[]});
   const root = makeFolder('Browse');
   for (const {relativePath, ...job} of jobs) {
-    const {folders, fileMedia, folderMatch, filename} = matchComparison({...job, relativePath}, indexes);
+    const match = matchComparison({...job, relativePath}, indexes);
     let current = root;
-    for (let i = 0; i < folders.length; i++) {
-      const name = folders[i];
-      const key = `folder:${name}`;
-      if (!current.folders.has(key)) current.folders.set(key, makeFolder(name));
+    for (const {name,key,media} of comparisonFolders(match)) {
+      if (!current.folders.has(key)) current.folders.set(key, makeFolder(name,key));
       current = current.folders.get(key);
-      if (i === folderMatch.index) {
-        if (current.media === undefined) current.media = folderMatch.media;
-        else if (current.media !== folderMatch.media) current.media = null;
+      if (media) {
+        if (current.media === undefined) current.media = media;
+        else if (current.media !== media) current.media = null;
       }
     }
-    if (!folderMatch.media && fileMedia) {
-      // Movies stored directly in a library folder still get their own Browse entry.
-      if (!current.folders.has(fileMedia.key)) {
-        current.folders.set(fileMedia.key, {...makeFolder(fileMedia.title, fileMedia.key), media:fileMedia});
-      }
-      current = current.folders.get(fileMedia.key);
-    }
-    current.jobs.push(filename ? {...job, filename} : job);
+    current.jobs.push(match.filename ? {...job, filename:match.filename} : job);
   }
   function serialize({name, key, folders, jobs, media}) {
     return {name, key, media, season:seasonNumber(name), folders:[...folders.values()].map(serialize), jobs};
