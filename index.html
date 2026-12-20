@@ -4,13 +4,18 @@
 <title>Encode comparison</title>
 <style>
 :root{color-scheme:dark;--bg:#11151b;--panel:#1b222b;--border:#344150;--text:#e8edf3;--muted:#a3afbd;--accent:#84d7c4}
-*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--text);height:100dvh;display:flex;flex-direction:column}header{padding:14px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:16px}h1{font-size:18px;margin:0;font-weight:650}button,select,input{font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px}button{cursor:pointer}button:hover,button.active{border-color:var(--accent);color:var(--accent)}button:disabled{opacity:.4;cursor:default}.main{display:grid;grid-template-columns:300px minmax(0,1fr);flex:1;min-height:0}.library{border-right:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:8px;overflow:auto}#search{width:100%}.job{display:block;text-align:left;width:100%;word-break:break-word;margin:4px 0}.job small{display:block;color:var(--muted);margin-top:5px}.work{display:flex;flex-direction:column;min-height:0;min-width:0;gap:8px;padding:12px}.heading{font-size:16px;font-weight:600;overflow-wrap:anywhere}.meta,.hint{color:var(--muted);font-size:12px}.bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.view{position:relative;flex:1;min-height:180px;background:#080a0c;border:1px solid var(--border);border-radius:8px;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}a{color:var(--accent)}#wipe{width:120px}#status{color:var(--muted)}.spacer{flex:1}#warning{color:#e6b675;font-size:12px}@media(max-width:780px){.main{grid-template-columns:1fr;grid-template-rows:180px minmax(0,1fr)}.library{border-right:0;border-bottom:1px solid var(--border)}}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--text);height:100dvh;display:flex;flex-direction:column}header{padding:14px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:16px}h1{font-size:18px;margin:0;font-weight:650}button,select,input{font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px}button{cursor:pointer}button:hover,button.active{border-color:var(--accent);color:var(--accent)}button:disabled{opacity:.4;cursor:default}.main{display:grid;grid-template-columns:350px minmax(0,1fr);flex:1;min-height:0}.library{border-right:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:8px;overflow:auto}#search{width:100%}.job{display:flex;align-items:center;gap:10px;text-align:left;width:100%;margin:4px 0}.job small{display:block;color:var(--muted);margin-top:5px}.work{display:flex;flex-direction:column;min-height:0;min-width:0;gap:8px;padding:12px}.heading{font-size:16px;font-weight:600;overflow-wrap:anywhere}.meta,.hint{color:var(--muted);font-size:12px}.bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.view{position:relative;flex:1;min-height:180px;background:#080a0c;border:1px solid var(--border);border-radius:8px;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}a{color:var(--accent)}#wipe{width:120px}#status{color:var(--muted)}.spacer{flex:1}#warning{color:#e6b675;font-size:12px}@media(max-width:780px){.main{grid-template-columns:1fr;grid-template-rows:180px minmax(0,1fr)}.library{border-right:0;border-bottom:1px solid var(--border)}}
 dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:20px;max-width:min(500px,95vw);width:100%}dialog::backdrop{background:#000a}dialog h2{font-size:17px;margin:0 0 14px}dialog p{line-height:1.5}dialog .bar{margin:12px 0}.danger{color:#ffaaa3;border-color:#765050}.danger:hover{color:#fff;background:#8b403e;border-color:#ffaaa3}#retentionValue{width:95px}#retentionInfo{white-space:pre-wrap;overflow-wrap:anywhere}.busy{opacity:.7}
 canvas.split-drag{cursor:ew-resize}
 .view:fullscreen{width:100%;height:100%;border:0;border-radius:0}
 #exitFullscreen{display:none;position:absolute;right:12px;bottom:12px}
 .view:fullscreen #exitFullscreen{display:block}
 .main[hidden]{display:none}
+.job img{flex:none;width:42px;aspect-ratio:2/3;object-fit:cover;border-radius:4px;background:#080a0c;pointer-events:none}
+.job-copy{flex:1;min-width:0}
+.job-copy>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.job-copy>:first-child{font-weight:650}
+.job-copy>[hidden]{display:none}
 .browse{flex:1;min-height:0;overflow:auto;padding:clamp(14px,3vw,32px)}
 .browse-trail{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--muted);margin-bottom:16px}
 .browse-trail button{padding:6px 10px}
@@ -33,7 +38,7 @@ canvas.split-drag{cursor:ew-resize}
 <body>
 <header><h1>Encode comparison</h1><button id="browseToggle" aria-controls="browse" aria-expanded="false">Browse</button><span class="spacer"></span><button id="refresh">Refresh jobs</button><button id="retention">Retention &amp; cleanup</button></header>
 <div class="main" id="viewer">
-<aside class="library"><input id="search" placeholder="Find a movie or episode"><div id="count" class="meta"></div><div id="jobs"></div></aside>
+<aside class="library" id="library"><input id="search" placeholder="Find a movie or episode"><div id="count" class="meta"></div><div id="jobs"></div></aside>
 <main class="work">
 <div class="bar"><div class="heading" id="title">Select a comparison</div><span class="spacer"></span><button class="danger" id="deleteJob" disabled>Delete comparison</button></div><div class="meta" id="metadata"></div><div class="meta" id="folder" style="overflow-wrap:anywhere;user-select:all"></div>
 <div class="bar" id="samples"></div>
@@ -182,26 +187,97 @@ async function openJob(id){
   await loadSample(0)
  }catch(e){if(current===requestId)$('status').textContent=e.message}
 }
-function renderJobs(){
- const q=$('search').value.toLowerCase();const list=jobs.filter(j=>(String(j.title||'')+' '+j.id).toLowerCase().includes(q));
- $('count').textContent=list.length+' completed comparison jobs';
- $('jobs').replaceChildren(...list.map(j=>{
-  const b=document.createElement('button');
-  b.className='job'+(job?.id===j.id?' active':'');
-  b.dataset.jobId=j.id;
-  b.append(document.createTextNode(j.title||j.id));
-  const s=document.createElement('small');s.textContent=j.sampleCount+' samples · '+String(j.created||'').slice(0,10)+(j.id.includes('/')?' · '+j.id.slice(0,j.id.lastIndexOf('/')):'');b.append(s);
-  b.onclick=e=>{if(e.detail<2)selectComparison(j.id)};
-  b.ondblclick=enterFullscreen;
-  return b;
- }))
+function comparisonLines(job){
+ const filename=String(job.filename||job.title||job.id.split('/').at(-1));
+ if(!job.mediaTitle)return {lines:[filename,'',job.folder||'']};
+ if(!job.seriesId)return {lines:[job.mediaTitle,'','']};
+ const tag=filenameEpisodeTag(filename);
+ const season=tag?.season??job.season??null;
+ const episodePath=season===null?'':'/api/episodes/sonarr/'+job.seriesId+'/'+season;
+ const metadata=seasonEpisodes.get(episodePath)?.index||emptyEpisodeIndex;
+ const numbers=episodeNumbers(filename,season,metadata);
+ const names=numbers.map(number=>metadata.titles.get(number)).filter(Boolean);
+ const seasonLabel=season===null?'':'Season '+season;
+ const episodeLabel=numbers.length?(numbers.length===1?'Episode ':'Episodes ')+numbers.join(', '):'';
+ return {episodePath,lines:[job.mediaTitle,[seasonLabel,episodeLabel].filter(Boolean).join(' - '),names.join(' / ')||filename]};
 }
-async function refresh(){try{const r=await fetch('/api/jobs');if(!r.ok)throw Error('Cannot read jobs');jobs=await r.json();renderJobs();if(job&&!jobs.some(j=>j.id===job.id))clearSelection('Comparison is no longer available.');if(!jobs.length)$('status').textContent='No completed comparisons found.'}catch(e){$('status').textContent=e.message}}
+function renderJobs(){
+ const q=$('search').value.toLowerCase();
+ const list=jobs.filter(j=>[j.mediaTitle,j.filename,j.title,j.folder,j.id].some(value=>String(value||'').toLowerCase().includes(q)));
+ const container=$('jobs'),visible=new Set(list.map(j=>j.id)),buttons=new Map();
+ for(const button of [...container.children]){
+  if(visible.has(button.dataset.jobId))buttons.set(button.dataset.jobId,button);
+  else{jobEpisodeObserver.unobserve(button);button.remove()}
+ }
+ $('count').textContent=list.length+' completed comparison jobs';
+ list.forEach((j,index)=>{
+  let button=buttons.get(j.id);
+  if(!button){
+   button=document.createElement('button');button.className='job';button.dataset.jobId=j.id;
+   const copy=document.createElement('span');copy.className='job-copy';
+   copy.append(document.createElement('span'),document.createElement('span'),document.createElement('small'));button.append(copy);
+   button.onclick=e=>{if(e.detail<2)selectComparison(j.id)};
+   button.ondblclick=enterFullscreen;
+  }
+  const copy=button.lastElementChild,poster=j.poster||'';
+  if(button.dataset.poster!==poster){
+   if(button.firstElementChild!==copy)button.firstElementChild.remove();
+   if(poster)button.prepend(posterImage(poster,true));
+   button.dataset.poster=poster;
+  }
+  const {lines,episodePath=''}=comparisonLines(j);
+  lines.forEach((line,i)=>{
+   const element=copy.children[i];
+   if(element.textContent!==line)element.textContent=line;
+   element.hidden=!line;
+  });
+  button.title=lines.filter(Boolean).join('\n');
+  button.classList.toggle('active',job?.id===j.id);
+  if(container.children[index]!==button)container.insertBefore(button,container.children[index]||null);
+  if(button.dataset.episodePath!==episodePath){
+   jobEpisodeObserver.unobserve(button);
+   button.dataset.episodePath=episodePath;
+   if(episodePath)jobEpisodeObserver.observe(button);
+  }
+ });
+}
+let jobsRequest=0,jobsRefreshing=false,jobsSnapshot='';
+const noComparisons='No completed comparisons found.';
+const jobsRefreshError='Could not refresh comparisons.';
+async function refresh(background=false){
+ if(background&&(document.hidden||jobsRefreshing))return;
+ const request=++jobsRequest,selected=job;
+ jobsRefreshing=true;
+ try{
+  const response=await fetch('/api/jobs',background?{signal:AbortSignal.timeout(30000)}:undefined);
+  if(!response.ok)throw Error('Cannot read jobs');
+  const next=await response.json();
+  if(request!==jobsRequest)return;
+  const snapshot=JSON.stringify(next);
+  if(snapshot!==jobsSnapshot){
+   jobsSnapshot=snapshot;jobs=next;
+   renderJobs();
+  }
+  if(job&&job===selected&&!jobs.some(j=>j.id===job.id))clearSelection('Comparison is no longer available.');
+  const status=$('status');
+  if(!jobs.length&&!navigation.comparison)status.textContent=noComparisons;
+  else if(!navigation.comparison&&[noComparisons,jobsRefreshError].includes(status.textContent))status.textContent='Waiting for selection';
+  if(background&&navigation.browse&&browseJobsSnapshot!==jobsSnapshot)await refreshBrowse(true);
+ }catch{if(!background&&request===jobsRequest&&!navigation.comparison)$('status').textContent=jobsRefreshError}
+ finally{if(request===jobsRequest)jobsRefreshing=false}
+}
 
-let browseData=null,browseRequest=0;
+let browseData=null,browseRequest=0,browseJobsSnapshot=null,browseRefreshing=false;
 let navigation={browse:false,folders:[],comparison:null};
 let browseSelectionTimer=null;
 const seasonEpisodes=new Map();
+const emptyEpisodeIndex={byFile:new Map(),byAbsolute:new Map(),titles:new Map()};
+const jobEpisodeObserver=new IntersectionObserver(entries=>{
+ for(const {target,isIntersecting} of entries){
+  const path=target.dataset.episodePath;
+  if(isIntersecting&&path&&!seasonEpisodes.has(path))loadSeasonEpisodes(path);
+ }
+},{root:$('library'),rootMargin:'120px 0px'});
 let activeSeasonPath=null;
 function cancelBrowseSelection(){
  clearTimeout(browseSelectionTimer);browseSelectionTimer=null;
@@ -239,7 +315,7 @@ function applyNavigation(next,focusFolder=false){
  if(previous.browse!==next.browse)showBrowse(next.browse);
  if(previous.comparison!==next.comparison){
   if(next.comparison)openJob(next.comparison);
-  else clearSelection(jobs.length?'Waiting for selection':'No completed comparisons found.');
+  else clearSelection(jobs.length?'Waiting for selection':noComparisons);
  }
  if(next.browse){
   if(browseData)renderBrowse(focusFolder);
@@ -255,16 +331,15 @@ function browseTitle(item){
  if(!item.media)return item.name||item.title||item.id;
  return item.media.title+(item.media.year?' ('+item.media.year+')':'');
 }
-function browsePoster(media){
+function posterImage(source,lazy=false){
  const image=document.createElement('img');image.alt='';
- image.onerror=()=>image.remove();image.src=media.poster;
+ if(lazy)image.loading='lazy';
+ image.onerror=()=>image.remove();image.src=source;
  return image;
 }
 function browseCard(item,detail,activate){
  const card=document.createElement('button');card.className='browse-card';card.onclick=activate;
- if(item.media?.poster){
-  const image=browsePoster(item.media);image.loading='lazy';card.append(image);
- }
+ if(item.media?.poster)card.append(posterImage(item.media.poster,true));
  const title=document.createElement('span');title.textContent=browseTitle(item);card.append(title);
  const description=document.createElement('small');description.textContent=detail;card.append(description);
  return card;
@@ -281,27 +356,22 @@ function comparisonCard(entry){
  card.ondblclick=()=>openBrowseJob(entry.id,true);
  return card;
 }
-function browseSeasonNumber(name){
- if(/^specials$/i.test(name))return 0;
- const match=name.match(/^(?:season[ ._-]+|s)(\d{1,3})(?:\s+-\s+.+)?$/i);
- return match?Number(match[1]):null;
-}
 function loadSeasonEpisodes(path){
  const state={};
  seasonEpisodes.set(path,state);
  fetch(path).then(response=>{
   if(!response.ok)throw Error('Episode metadata unavailable');
   return response.json();
- }).then(episodes=>{state.episodes=episodes},()=>{state.failed=true}).finally(()=>{
-  if(seasonEpisodes.get(path)===state&&activeSeasonPath===path&&
-     !$('browse').hidden&&browseSelectionTimer===null)renderBrowse();
+ }).then(episodes=>{state.index=indexEpisodes(episodes)}).catch(()=>{state.failed=true}).finally(()=>{
+  if(seasonEpisodes.get(path)!==state)return;
+  if(state.index)renderJobs();
+  if(activeSeasonPath===path&&!$('browse').hidden&&browseSelectionTimer===null)renderBrowse();
  });
  return state;
 }
-function filenameEpisodes(filename,season,absoluteNumbers){
+function filenameEpisodeTag(filename){
  const tagged=filename.match(/(?:^|[^a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})((?:e\d{1,4}|\s*-\s*e\d{1,4}|-\d{1,4})*)(?![a-z0-9])/i);
  if(tagged){
-  if(Number(tagged[1])!==season)return [];
   const numbers=[Number(tagged[2])];
   for(const [,separator,value] of tagged[3].matchAll(/(\s*-\s*e?|e)(\d+)/ig)){
    const end=Number(value),start=numbers.at(-1);
@@ -309,27 +379,38 @@ function filenameEpisodes(filename,season,absoluteNumbers){
     for(let number=start+1;number<=end;number++)numbers.push(number);
    }else numbers.push(end);
   }
-  return numbers;
+  return {season:Number(tagged[1]),numbers};
  }
  const cross=filename.match(/(?:^|[^a-z0-9])(\d{1,3})x(\d{1,4})(?![a-z0-9])/i);
- if(cross)return Number(cross[1])===season?[Number(cross[2])]:[];
+ return cross?{season:Number(cross[1]),numbers:[Number(cross[2])]}:null;
+}
+function filenameEpisodes(filename,season,absoluteNumbers){
+ const tag=filenameEpisodeTag(filename);
+ if(tag)return tag.season===season?tag.numbers:[];
  const explicit=filename.match(/(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]*(\d{1,4})(?![a-z0-9])/i);
  if(explicit)return [Number(explicit[1])];
  const absolute=filename.match(/\s-\s(\d{1,4})(?![a-z0-9])/i);
- return absolute?absoluteNumbers.get(Number(absolute[1]))||[]:[];
+ return absolute?absoluteNumbers?.get(Number(absolute[1]))||[]:[];
 }
-function episodeSections(jobs,season,episodes){
- const byFile=new Map(),byAbsolute=new Map(),titles=new Map(),groups=new Map();
- const fileKey=filename=>filename.normalize('NFC').toLowerCase();
+const episodeFileKey=filename=>filename.normalize('NFC').toLowerCase();
+function indexEpisodes(episodes){
+ const byFile=new Map(),byAbsolute=new Map(),titles=new Map();
  for(const {filename,number,title,absoluteNumber} of episodes){
   titles.set(number,title);
-  if(filename){const key=fileKey(filename);byFile.set(key,[...(byFile.get(key)||[]),number])}
+  if(filename){const key=episodeFileKey(filename);byFile.set(key,[...(byFile.get(key)||[]),number])}
   if(absoluteNumber!==null)byAbsolute.set(absoluteNumber,[number]);
  }
+ return {byFile,byAbsolute,titles};
+}
+function episodeNumbers(filename,season,index){
+ const numbers=index.byFile.get(episodeFileKey(filename))||filenameEpisodes(filename,season,index.byAbsolute);
+ return [...new Set(numbers)].sort((a,b)=>a-b);
+}
+function episodeSections(jobs,season,index){
+ const groups=new Map();
  for(const entry of jobs){
   const filename=entry.filename||entry.title||entry.id.split('/').at(-1).replace(/ -- [a-f0-9-]+$/i,'');
-  const numbers=byFile.get(fileKey(filename))||filenameEpisodes(filename,season,byAbsolute);
-  const key=[...new Set(numbers)].sort((a,b)=>a-b).join(',');
+  const key=episodeNumbers(filename,season,index).join(',');
   if(!groups.has(key))groups.set(key,[]);
   groups.get(key).push(entry);
  }
@@ -339,7 +420,7 @@ function episodeSections(jobs,season,episodes){
   if(key){
    const numbers=key.split(',').map(Number);
    const label=(numbers.length===1?'Episode ':'Episodes ')+numbers.map(n=>String(n).padStart(2,'0')).join(', ');
-   const names=numbers.map(n=>titles.get(n)).filter(Boolean);
+   const names=numbers.map(n=>index.titles.get(n)).filter(Boolean);
    heading.textContent=names.length?label+' · '+names.join(' / '):label;
   }else heading.textContent='Unknown episode';
   const grid=document.createElement('div');grid.className='browse-grid';grid.append(...entries.map(comparisonCard));
@@ -354,7 +435,7 @@ function renderBrowseHeading(ancestors){
  if(heading.hidden)return;
  const current=ancestors.at(-1);
  const subject=ancestors.findLast(folder=>folder.media);
- if(subject?.media.poster)heading.append(browsePoster(subject.media));
+ if(subject?.media.poster)heading.append(posterImage(subject.media.poster));
  const content=document.createElement('div');
  const title=document.createElement('h2');title.id='browseHeadingTitle';title.textContent=browseTitle(current);content.append(title);
  if(subject&&subject!==current){
@@ -396,12 +477,12 @@ function renderBrowse(focusCurrent=false,verifyPath=false){
   ...navigation,folders:[...ancestors.slice(1).map(parent=>parent.key),folder.key]
  },true)));
  const media=ancestors.findLast(folder=>folder.media)?.media;
- const season=media?.key?.startsWith('radarr:')?null:browseSeasonNumber(current.name);
+ const season=media?.key?.startsWith('radarr:')?null:current.season??null;
  const seriesId=media?.key?.match(/^sonarr:([1-9][0-9]*)$/)?.[1];
  activeSeasonPath=season!==null&&seriesId&&current.jobs.length?'/api/episodes/sonarr/'+seriesId+'/'+season:null;
  const metadata=activeSeasonPath&&(seasonEpisodes.get(activeSeasonPath)||loadSeasonEpisodes(activeSeasonPath));
  if(season===null)cards.push(...current.jobs.map(comparisonCard));
- else cards.push(...episodeSections(current.jobs,season,metadata?.episodes||[]));
+ else cards.push(...episodeSections(current.jobs,season,metadata?.index||emptyEpisodeIndex));
  grid.replaceChildren(...cards);
  $('browseStatus').textContent=[
   cards.length?'':'No completed comparisons found.',
@@ -409,17 +490,20 @@ function renderBrowse(focusCurrent=false,verifyPath=false){
   metadata?.failed?'Episode titles unavailable from Sonarr.':''
  ].filter(Boolean).join(' ');
 }
-async function refreshBrowse(){
- const request=++browseRequest;
- $('browseStatus').textContent='Loading comparisons…';
+async function refreshBrowse(background=false){
+ if(background&&browseRefreshing)return;
+ const request=++browseRequest,snapshot=jobsSnapshot;
+ browseRefreshing=true;
+ if(!background)$('browseStatus').textContent='Loading comparisons…';
  try{
-  const response=await fetch('/api/browse');
+  const response=await fetch('/api/browse',background?{signal:AbortSignal.timeout(30000)}:undefined);
   if(!response.ok)throw Error('Could not browse comparisons.');
   const data=await response.json();
   if(request!==browseRequest)return;
-  browseData=data;
+  browseData=data;browseJobsSnapshot=snapshot;
   if(navigation.browse&&browseSelectionTimer===null)renderBrowse(false,true);
- }catch{if(request===browseRequest)$('browseStatus').textContent='Could not browse comparisons.'}
+ }catch{if(!background&&request===browseRequest)$('browseStatus').textContent='Could not browse comparisons.'}
+ finally{if(request===browseRequest)browseRefreshing=false}
 }
 function showBrowse(show){
  cancelBrowseSelection();
@@ -433,7 +517,13 @@ window.addEventListener('popstate',()=>{
  applyNavigation(readNavigation());
 });
 $('search').oninput=renderJobs;
-$('refresh').onclick=()=>{refresh();seasonEpisodes.clear();if(!$('browse').hidden)refreshBrowse()};
+$('refresh').onclick=async()=>{
+ await refresh();seasonEpisodes.clear();
+ for(const button of $('jobs').children){
+  if(button.dataset.episodePath){jobEpisodeObserver.unobserve(button);jobEpisodeObserver.observe(button)}
+ }
+ if(navigation.browse)refreshBrowse();
+};
 document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
 $('fit').onclick=selectFit;$('one').onclick=()=>changeZoom(1/size().dpr);$('minus').onclick=()=>changeZoom(zoom/1.25);$('plus').onclick=()=>changeZoom(zoom*1.25);
 wipe.oninput=()=>{saveViewerPreferences();draw()};
@@ -626,4 +716,6 @@ $('deleteJob').onclick=async()=>{
 };
 
 restoreViewerPreferences();applyNavigation(readNavigation());refresh();
+setInterval(()=>refresh(true),15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true)});
 </script></body></html>

@@ -3,7 +3,7 @@ import { promises as fs, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { browseComparisons, fetchPoster, fetchSeasonEpisodes, stopMediaRequests } from './media.mjs';
+import { browseComparisons, fetchPoster, fetchSeasonEpisodes, listComparisons, stopMediaRequests } from './media.mjs';
 const root = await fs.realpath(process.env.COMPARISON_ROOT || '/data/comparisons');
 const html = await fs.readFile(new URL('./index.html', import.meta.url));
 const settingsFile = path.join(root,'.viewer-settings.json');
@@ -235,7 +235,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(req.method!=='GET') return json(res,405,{error:'Method not allowed'});
     if(p==='/') return send(res,200,'text/html; charset=utf-8',html);
-    if(p==='/api/jobs') return json(res,200,await discoverJobs());
+    if(p==='/api/jobs') return json(res,200,await listComparisons(await discoverJobs(true)));
     if(p==='/api/browse') return json(res,200,await browseComparisons(await discoverJobs(true)));
     const season=p.match(/^\/api\/episodes\/sonarr\/([1-9][0-9]*)\/(0|[1-9][0-9]{0,2})$/);
     if(season) {

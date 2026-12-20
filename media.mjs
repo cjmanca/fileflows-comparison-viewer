@@ -3,6 +3,9 @@ const services = new Map([
   ['radarr', {name:'Radarr', resource:'movie', records:[], expires:0}]
 ]);
 const mediaRequests = new AbortController();
+const episodeCache = new Map();
+const metadataLifetime = 600_000;
+const metadataRetryDelay = 30_000;
 
 export function stopMediaRequests() {
   mediaRequests.abort();
@@ -72,10 +75,10 @@ async function catalog(key, service) {
   if (!service.pending) {
     service.pending = loadCatalog(key, service).then(records => {
       service.records = records;
-      service.expires = Date.now() + 600_000;
+      service.expires = Date.now() + metadataLifetime;
       service.failed = false;
     }, () => {
-      service.expires = Date.now() + 30_000;
+      service.expires = Date.now() + metadataRetryDelay;
       service.failed = true;
     }).finally(() => { service.pending = null; });
   }
@@ -108,54 +111,87 @@ function matchPath(index, location, depth) {
   return best;
 }
 
-export async function browseComparisons(jobs) {
+async function mediaIndexes() {
   const records = (await Promise.all([...services].map(([key, service]) => catalog(key, service)))).flat();
-  const folderIndex = indexPaths(records, 'folder');
-  const fileIndex = indexPaths(records, 'file');
+  return {folders:indexPaths(records, 'folder'),files:indexPaths(records, 'file')};
+}
+
+function matchComparison({relativePath, id, title}, indexes) {
+  const original = parts(relativePath);
+  const hasRelativePath = original.length && !/^(?:[\\/]|[A-Za-z]:)/.test(relativePath) &&
+    original.every(segment => segment !== '.' && segment !== '..');
+  const folders = hasRelativePath ? original.slice(0, -1) : id.split('/').slice(0, -1);
+  const location = normalized(hasRelativePath ? original : [...folders, String(title || '')]);
+  const fileMedia = matchPath(indexes.files, location, location.length).media;
+  let folderMatch = {length:0, media:null, index:-1};
+  for (let i = 0; i < folders.length; i++) {
+    const match = matchPath(indexes.folders, location, i + 1);
+    if (match.media && match.length > folderMatch.length && (!fileMedia || match.media === fileMedia)) {
+      folderMatch = {...match, index:i};
+    }
+  }
+  return {folders, fileMedia, folderMatch, filename:hasRelativePath ? original.at(-1) : null};
+}
+
+function seasonNumber(name) {
+  if (/^specials$/i.test(name)) return 0;
+  const match = name.match(/^(?:season[ ._-]+|s)(\d{1,3})(?:\s+-\s+.+)?$/i);
+  return match ? Number(match[1]) : null;
+}
+
+export async function listComparisons(jobs) {
+  if (!jobs.length) return jobs;
+  const indexes = await mediaIndexes();
+  return jobs.map(({relativePath, ...job}) => {
+    const {folders, fileMedia, folderMatch, filename} = matchComparison({...job, relativePath}, indexes);
+    const media = fileMedia || folderMatch.media;
+    const seriesId = media?.key.startsWith('sonarr:') ? Number(media.key.slice(7)) : null;
+    const seasonFolder = seriesId ? folders.findLast(name => seasonNumber(name) !== null) : null;
+    return {...job,
+      filename:filename || job.title || job.id.split('/').at(-1).replace(/ -- [a-f0-9-]+$/i,''),
+      folder:media ? null : folders.join('/'),
+      mediaTitle:media?.title || null,
+      seriesId,
+      season:seasonFolder ? seasonNumber(seasonFolder) : null,
+      poster:media?.poster || null
+    };
+  });
+}
+
+export async function browseComparisons(jobs) {
+  const indexes = await mediaIndexes();
   const makeFolder = (name, key = `folder:${name}`) => ({name, key, folders:new Map(), jobs:[]});
   const root = makeFolder('Browse');
   for (const {relativePath, ...job} of jobs) {
-    const original = parts(relativePath);
-    const hasRelativePath = original.length && !/^(?:[\\/]|[A-Za-z]:)/.test(relativePath) &&
-      original.every(segment => segment !== '.' && segment !== '..');
-    const folders = hasRelativePath ? original.slice(0, -1) : job.id.split('/').slice(0, -1);
-    const location = normalized(hasRelativePath ? original : [...folders, String(job.title || '')]);
-    const fileMedia = matchPath(fileIndex, location, location.length).media;
-    let best = {length:0, media:null};
+    const {folders, fileMedia, folderMatch, filename} = matchComparison({...job, relativePath}, indexes);
     let current = root;
     for (let i = 0; i < folders.length; i++) {
       const name = folders[i];
       const key = `folder:${name}`;
       if (!current.folders.has(key)) current.folders.set(key, makeFolder(name));
       current = current.folders.get(key);
-      const match = matchPath(folderIndex, location, i + 1);
-      if (match.media && match.length > best.length && (!fileMedia || match.media === fileMedia)) {
-        best = {...match, folder:current};
+      if (i === folderMatch.index) {
+        if (current.media === undefined) current.media = folderMatch.media;
+        else if (current.media !== folderMatch.media) current.media = null;
       }
     }
-    if (best.folder) {
-      if (best.folder.media === undefined) best.folder.media = best.media;
-      else if (best.folder.media !== best.media) best.folder.media = null;
-    } else if (fileMedia) {
+    if (!folderMatch.media && fileMedia) {
       // Movies stored directly in a library folder still get their own Browse entry.
       if (!current.folders.has(fileMedia.key)) {
         current.folders.set(fileMedia.key, {...makeFolder(fileMedia.title, fileMedia.key), media:fileMedia});
       }
       current = current.folders.get(fileMedia.key);
     }
-    current.jobs.push(hasRelativePath ? {...job, filename:original.at(-1)} : job);
+    current.jobs.push(filename ? {...job, filename} : job);
   }
   function serialize({name, key, folders, jobs, media}) {
-    return {name, key, media, folders:[...folders.values()].map(serialize), jobs};
+    return {name, key, media, season:seasonNumber(name), folders:[...folders.values()].map(serialize), jobs};
   }
   const unavailable = [...services.values()].filter(s => s.configured && (!s.base || s.failed)).map(s => s.name);
   return {root:serialize(root), unavailable};
 }
 
-export async function fetchSeasonEpisodes(seriesId, season) {
-  const service=services.get('sonarr');
-  const records=await catalog('sonarr',service);
-  if(!records.some(record=>record.id===seriesId))return null;
+async function loadSeasonEpisodes(service, seriesId, season) {
   const query=new URLSearchParams({seriesId,seasonNumber:season,includeEpisodeFile:'true'});
   const response=await request(service,`episode?${query}`);
   if(!response.ok){
@@ -171,6 +207,31 @@ export async function fetchSeasonEpisodes(seriesId, season) {
       absoluteNumber:Number.isSafeInteger(episode.absoluteEpisodeNumber)?episode.absoluteEpisodeNumber:null,
       filename:parts(episode.episodeFile?.relativePath||episode.episodeFile?.path).at(-1)||''
     }));
+}
+
+export async function fetchSeasonEpisodes(seriesId, season) {
+  const service=services.get('sonarr');
+  const records=await catalog('sonarr',service);
+  if(!records.some(record=>record.id===seriesId))return null;
+
+  const key=`${seriesId}/${season}`;
+  const cached=episodeCache.get(key);
+  if(cached&&Date.now()<cached.expires)return cached.result;
+  const entry={expires:Infinity,episodes:cached?.episodes};
+  entry.result=loadSeasonEpisodes(service,seriesId,season).then(episodes=>{
+    entry.expires=Date.now()+metadataLifetime;
+    entry.episodes=episodes;
+    return episodes;
+  },error=>{
+    entry.expires=Date.now()+metadataRetryDelay;
+    if(entry.episodes)return entry.episodes;
+    throw error;
+  });
+  // Bound the number of cached seasons on long-running viewers.
+  episodeCache.delete(key);
+  episodeCache.set(key,entry);
+  if(episodeCache.size>256)episodeCache.delete(episodeCache.keys().next().value);
+  return entry.result;
 }
 
 export async function fetchPoster(key, id) {
