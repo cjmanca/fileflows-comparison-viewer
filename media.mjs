@@ -51,8 +51,10 @@ async function loadCatalog(key, service) {
       folder: root.length && folder.join('/') === root.join('/') ? [] : folder,
       file: normalized(file),
       media: {
+        key: `${key}:${item.id}`,
         title: String(item.title),
         year: Number.isInteger(item.year) && item.year > 0 ? item.year : null,
+        overview: typeof item.overview === 'string' ? item.overview.trim() : '',
         poster: hasPoster ? `/api/posters/${key}/${item.id}` : null
       }
     });
@@ -105,7 +107,7 @@ export async function browseComparisons(jobs) {
   const records = (await Promise.all([...services].map(([key, service]) => catalog(key, service)))).flat();
   const folderIndex = indexPaths(records, 'folder');
   const fileIndex = indexPaths(records, 'file');
-  const makeFolder = name => ({name, folders:new Map(), jobs:[]});
+  const makeFolder = (name, key = `folder:${name}`) => ({name, key, folders:new Map(), jobs:[]});
   const root = makeFolder('Browse');
   for (const {relativePath, ...job} of jobs) {
     const original = parts(relativePath);
@@ -118,8 +120,9 @@ export async function browseComparisons(jobs) {
     let current = root;
     for (let i = 0; i < folders.length; i++) {
       const name = folders[i];
-      if (!current.folders.has(name)) current.folders.set(name, makeFolder(name));
-      current = current.folders.get(name);
+      const key = `folder:${name}`;
+      if (!current.folders.has(key)) current.folders.set(key, makeFolder(name));
+      current = current.folders.get(key);
       const match = matchPath(folderIndex, location, i + 1);
       if (match.media && match.length > best.length && (!fileMedia || match.media === fileMedia)) {
         best = {...match, folder:current};
@@ -128,11 +131,17 @@ export async function browseComparisons(jobs) {
     if (best.folder) {
       if (best.folder.media === undefined) best.folder.media = best.media;
       else if (best.folder.media !== best.media) best.folder.media = null;
+    } else if (fileMedia) {
+      // Movies stored directly in a library folder still get their own Browse entry.
+      if (!current.folders.has(fileMedia.key)) {
+        current.folders.set(fileMedia.key, {...makeFolder(fileMedia.title, fileMedia.key), media:fileMedia});
+      }
+      current = current.folders.get(fileMedia.key);
     }
-    current.jobs.push(fileMedia && !best.folder ? {...job, media:fileMedia} : job);
+    current.jobs.push(job);
   }
-  function serialize({name, folders, jobs, media}) {
-    return {name, media, folders:[...folders.values()].map(serialize), jobs};
+  function serialize({name, key, folders, jobs, media}) {
+    return {name, key, media, folders:[...folders.values()].map(serialize), jobs};
   }
   const unavailable = [...services.values()].filter(s => s.configured && (!s.base || s.failed)).map(s => s.name);
   return {root:serialize(root), unavailable};

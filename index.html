@@ -15,6 +15,10 @@ canvas.split-drag{cursor:ew-resize}
 .browse-trail{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--muted);margin-bottom:16px}
 .browse-trail button{padding:6px 10px}
 .browse-trail [aria-current]{color:var(--text);font-weight:650;overflow-wrap:anywhere}
+.browse-heading:not([hidden]){display:flex;align-items:flex-start;gap:clamp(12px,3vw,24px);margin-bottom:20px;padding:clamp(12px,3vw,22px);border:1px solid var(--border);border-radius:8px;background:var(--panel)}
+.browse-heading img{flex:none;width:clamp(72px,18vw,140px);aspect-ratio:2/3;object-fit:cover;border-radius:6px;background:#080a0c}
+.browse-heading h2{font-size:clamp(18px,3vw,26px);margin:0;overflow-wrap:anywhere}
+.browse-heading p{max-width:72ch;margin:8px 0 0;line-height:1.5;overflow-wrap:anywhere}
 #browseStatus:empty{display:none}
 #browseStatus{margin:0 0 16px}
 .browse-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,160px),1fr));align-items:start;gap:14px}
@@ -42,6 +46,7 @@ canvas.split-drag{cursor:ew-resize}
 </main></div>
 <main class="browse" id="browse" aria-label="Browse comparisons" hidden>
 <nav id="browseTrail" class="browse-trail" aria-label="Comparison folders"></nav>
+<section id="browseHeading" class="browse-heading" aria-labelledby="browseHeadingTitle" hidden></section>
 <p id="browseStatus" class="meta" role="status"></p>
 <div id="browseGrid" class="browse-grid"></div>
 </main>
@@ -157,31 +162,64 @@ function renderJobs(){
 async function refresh(){try{const r=await fetch('/api/jobs');if(!r.ok)throw Error('Cannot read jobs');jobs=await r.json();renderJobs();if(job&&!jobs.some(j=>j.id===job.id))clearSelection('Comparison is no longer available.');if(!jobs.length)$('status').textContent='No completed comparisons found.'}catch(e){$('status').textContent=e.message}}
 
 let browseData=null,browsePath=[],browseRequest=0;
+let browseSelectionTimer=null;
+function cancelBrowseSelection(){
+ clearTimeout(browseSelectionTimer);browseSelectionTimer=null;
+}
+function openBrowseJob(id,fullscreen=false){
+ if($('browse').hidden)return;
+ showBrowse(false);$('browseToggle').focus();openJob(id);
+ if(fullscreen)enterFullscreen();
+}
 function browseTitle(item){
  if(!item.media)return item.name||item.title||item.id;
  return item.media.title+(item.media.year?' ('+item.media.year+')':'');
 }
+function browsePoster(media){
+ const image=document.createElement('img');image.alt='';
+ image.onerror=()=>image.remove();image.src=media.poster;
+ return image;
+}
 function browseCard(item,detail,activate){
  const card=document.createElement('button');card.className='browse-card';card.onclick=activate;
  if(item.media?.poster){
-  const image=document.createElement('img');image.alt='';image.loading='lazy';
-  image.onerror=()=>image.remove();image.src=item.media.poster;card.append(image);
+  const image=browsePoster(item.media);image.loading='lazy';card.append(image);
  }
  const title=document.createElement('span');title.textContent=browseTitle(item);card.append(title);
  const description=document.createElement('small');description.textContent=detail;card.append(description);
  return card;
 }
+function renderBrowseHeading(ancestors){
+ const heading=$('browseHeading');
+ heading.hidden=ancestors.length<2;
+ heading.replaceChildren();
+ if(heading.hidden)return;
+ const current=ancestors.at(-1);
+ const subject=ancestors.findLast(folder=>folder.media);
+ if(subject?.media.poster)heading.append(browsePoster(subject.media));
+ const content=document.createElement('div');
+ const title=document.createElement('h2');title.id='browseHeadingTitle';title.textContent=browseTitle(current);content.append(title);
+ if(subject&&subject!==current){
+  const parent=document.createElement('p');parent.className='meta';parent.textContent=browseTitle(subject);content.append(parent);
+ }
+ if(subject?.media.overview){
+  const overview=document.createElement('p');overview.textContent=subject.media.overview;content.append(overview);
+ }
+ heading.append(content);
+}
 function renderBrowse(focusCurrent=false){
+ cancelBrowseSelection();
  const trail=$('browseTrail'),grid=$('browseGrid');
  if(!browseData){trail.replaceChildren();grid.replaceChildren();return}
  let current=browseData.root;
  const ancestors=[current];
- for(const name of browsePath){
-  const next=current.folders.find(folder=>folder.name===name);
+ for(const key of browsePath){
+  const next=current.folders.find(folder=>folder.key===key);
   if(!next)break;
   current=next;ancestors.push(current);
  }
- browsePath=ancestors.slice(1).map(folder=>folder.name);
+ browsePath=ancestors.slice(1).map(folder=>folder.key);
+ renderBrowseHeading(ancestors);
  trail.replaceChildren();
  ancestors.forEach((folder,index)=>{
   if(index){const divider=document.createElement('span');divider.textContent='/';divider.setAttribute('aria-hidden','true');trail.append(divider)}
@@ -193,12 +231,18 @@ function renderBrowse(focusCurrent=false){
   if(focusCurrent&&index===ancestors.length-1)crumb.focus();
  });
  const folders=[...current.folders].sort((a,b)=>browseTitle(a).localeCompare(browseTitle(b),undefined,{numeric:true}));
- const cards=folders.map(folder=>browseCard(folder,'Folder',()=>{browsePath.push(folder.name);renderBrowse(true)}));
+ const cards=folders.map(folder=>browseCard(folder,'Folder',()=>{browsePath.push(folder.key);renderBrowse(true)}));
  for(const entry of current.jobs){
   const detail=entry.sampleCount+' '+(entry.sampleCount===1?'sample':'samples');
-  cards.push(browseCard(entry,entry.media&&entry.title?entry.title+' · '+detail:detail,()=>{
-   showBrowse(false);$('browseToggle').focus();openJob(entry.id);
-  }));
+  const card=browseCard(entry,detail,e=>{
+   if(e.detail===0||!document.fullscreenEnabled){openBrowseJob(entry.id);return}
+   if(e.detail!==1)return;
+   cancelBrowseSelection();
+   // Keep the card visible long enough for a second click to reach it.
+   browseSelectionTimer=setTimeout(()=>openBrowseJob(entry.id),500);
+  });
+  card.ondblclick=()=>openBrowseJob(entry.id,true);
+  cards.push(card);
  }
  grid.replaceChildren(...cards);
  $('browseStatus').textContent=[
@@ -214,10 +258,12 @@ async function refreshBrowse(){
   if(!response.ok)throw Error('Could not browse comparisons.');
   const data=await response.json();
   if(request!==browseRequest)return;
-  browseData=data;renderBrowse();
+  browseData=data;
+  if(browseSelectionTimer===null)renderBrowse();
  }catch{if(request===browseRequest)$('browseStatus').textContent='Could not browse comparisons.'}
 }
 function showBrowse(show){
+ cancelBrowseSelection();
  $('viewer').hidden=show;$('browse').hidden=!show;
  $('browseToggle').textContent=show?'Back to viewer':'Browse';
  $('browseToggle').setAttribute('aria-expanded',String(show));
@@ -231,6 +277,7 @@ $('fit').onclick=fit;$('one').onclick=()=>changeZoom(1/size().dpr);$('minus').on
 let windowedView=null;
 fullscreenButton.disabled=!document.fullscreenEnabled;
 fullscreenButton.onclick=enterFullscreen;
+canvas.ondblclick=()=>{if(images)enterFullscreen()};
 async function enterFullscreen(){
  if(!document.fullscreenEnabled||windowedView)return;
  windowedView={images,mode,fitMode,zoom,panX,panY};
@@ -272,7 +319,6 @@ canvas.onpointerdown=e=>{
  canvas.setPointerCapture(e.pointerId);
  drag={pointerId:e.pointerId,split,offset:split?splitOffset(e):0,x:e.clientX,y:e.clientY};
  canvas.classList.toggle('split-drag',split);
- if(!split)fitMode=false;
 };
 canvas.onpointermove=e=>{
  if(!drag){canvas.classList.toggle('split-drag',overSplit(e));return}
@@ -284,6 +330,8 @@ canvas.onpointermove=e=>{
   const percent=100*x/width;
   wipe.valueAsNumber=Math.max(0,Math.min(100,percent));
  }else{
+  if(e.clientX===drag.x&&e.clientY===drag.y)return;
+  fitMode=false;
   panX+=e.clientX-drag.x;panY+=e.clientY-drag.y;
   drag.x=e.clientX;drag.y=e.clientY;
  }
@@ -297,7 +345,12 @@ canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=e=>{
 canvas.onpointerleave=()=>{if(!drag)canvas.classList.remove('split-drag')};
 new ResizeObserver(()=>{if(fitMode)fit();else draw()}).observe(canvas);
 window.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&document.fullscreenElement===view){e.preventDefault();exitFullscreen();return}
+ if(e.key==='Escape'){
+  if(e.repeat||e.defaultPrevented||$('retentionDialog').open)return;
+  if(document.fullscreenElement===view){e.preventDefault();exitFullscreen()}
+  else if($('browse').hidden){e.preventDefault();showBrowse(true);$('browseToggle').focus()}
+  return;
+ }
  if(!$('browse').hidden)return;
  if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;
  const k=e.key.toLowerCase();
