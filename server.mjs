@@ -3,11 +3,12 @@ import { promises as fs, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { browseComparisons, fetchPoster } from './media.mjs';
+import { browseComparisons, fetchPoster, stopMediaRequests } from './media.mjs';
 const root = await fs.realpath(process.env.COMPARISON_ROOT || '/data/comparisons');
 const html = await fs.readFile(new URL('./index.html', import.meta.url));
 const settingsFile = path.join(root,'.viewer-settings.json');
 const hour = 3600000;
+let stopping=false;
 const guidRE = /^(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|[a-f0-9]{32})$/i;
 function validSegment(part) {
   return part && part !== '.' && part !== '..' &&
@@ -42,7 +43,7 @@ async function manifest(id) {
 }
 async function discoverJobs(includePaths=false) {
   const jobs=[],pending=[''],candidates=[];
-  while(pending.length) {
+  while(pending.length&&!stopping) {
     const dir=pending.pop();
     let entries;
     try { entries=await fs.readdir(path.join(root,dir),{withFileTypes:true}); }
@@ -56,7 +57,7 @@ async function discoverJobs(includePaths=false) {
         pending.push(dir ? dir+'/'+e.name : e.name);
     }
   }
-  for(let i=0;i<candidates.length;i+=16) {
+  for(let i=0;i<candidates.length&&!stopping;i+=16) {
     const batch=await Promise.allSettled(candidates.slice(i,i+16).map(manifest));
     for(const item of batch) {
       if(item.status!=='fulfilled') continue;
@@ -138,9 +139,11 @@ async function prune(reason) {
   let deleted=0,failed=0;
   const errors=[];
   for(const j of plan.candidates) {
+    if(stopping) break;
     try {
       // Recheck current age before deleting.
       const current=await manifest(j.id);
+      if(stopping) break;
       if(!oldEnough(current,Date.parse(plan.cutoff))) continue;
       await deleteJob(j.id);
       deleted++;
@@ -162,8 +165,8 @@ function mutate(task) {
   return next;
 }
 function automaticPrune() {
-  if(!settings.enabled)return;
-  mutate(async()=>{if(settings.enabled)await prune('automatic')}).catch(e=>console.error('Automatic prune error',e.message));
+  if(stopping||!settings.enabled)return;
+  mutate(async()=>{if(!stopping&&settings.enabled)await prune('automatic')}).catch(e=>console.error('Automatic prune error',e.message));
 }
 const headers = {
   'X-Content-Type-Options':'nosniff',
@@ -197,13 +200,19 @@ async function requestJson(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 const server=http.createServer(async(req,res)=>{
+  const socket=req.socket;
+  res.once('finish',()=>{
+    if(stopping&&!socket.writableEnded) socket.end();
+  });
   try {
+    if(stopping) return send(res,503,'text/plain','Viewer is shutting down',{'Connection':'close'});
     const p=new URL(req.url,'http://localhost').pathname;
     if(req.method==='POST') {
       if(!allowedMutation(req)) return json(res,403,{error:'Mutation requires a same-origin JSON request'});
       let body;
       try { body=await requestJson(req); }
       catch { return json(res,400,{error:'Invalid request body'}); }
+      if(stopping) return send(res,503,'text/plain','Viewer is shutting down',{'Connection':'close'});
       try {
         if(p==='/api/settings') return json(res,200,await mutate(()=>saveSettings(body)));
         if(p==='/api/delete') {
@@ -269,4 +278,26 @@ server.listen(Number(process.env.PORT||8080),'0.0.0.0',()=>{
   console.log('Comparison viewer ready; auto-prune',settings.enabled?'enabled':'disabled');
   automaticPrune();
 });
-setInterval(automaticPrune,hour).unref();
+const pruneTimer=setInterval(automaticPrune,hour).unref();
+
+async function shutdown(signal) {
+  if(stopping)return;
+  stopping=true;
+  clearInterval(pruneTimer);
+  console.log('Comparison viewer shutting down after',signal);
+
+  const closed=new Promise(resolve=>server.close(resolve));
+  const drainTimer=setTimeout(()=>{
+    server.closeAllConnections();
+    stopMediaRequests();
+  },2000).unref();
+
+  // Let queued writes and any deletion already in progress settle before exiting.
+  await Promise.all([closed,mutationQueue]);
+  clearTimeout(drainTimer);
+  stopMediaRequests();
+  console.log('Comparison viewer stopped');
+}
+
+process.on('SIGTERM',shutdown);
+process.on('SIGINT',shutdown);

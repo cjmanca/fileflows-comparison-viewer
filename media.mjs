@@ -2,6 +2,11 @@ const services = new Map([
   ['sonarr', {name:'Sonarr', resource:'series', records:[], expires:0}],
   ['radarr', {name:'Radarr', resource:'movie', records:[], expires:0}]
 ]);
+const mediaRequests = new AbortController();
+
+export function stopMediaRequests() {
+  mediaRequests.abort();
+}
 
 for (const [key, service] of services) {
   const prefix = key.toUpperCase();
@@ -21,7 +26,7 @@ function request(service, endpoint) {
   return fetch(new URL(endpoint, service.base), {
     headers: {'X-Api-Key': service.apiKey},
     redirect: 'error',
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.any([mediaRequests.signal, AbortSignal.timeout(5000)])
   });
 }
 
