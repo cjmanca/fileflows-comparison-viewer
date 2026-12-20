@@ -57,7 +57,7 @@ Choose **Browse** to navigate through library folders, shows, seasons, and movie
 
 Select a job and timestamp. Folders mirror the original path relative to mediaRoot. Each leaf uses the original filename and an 8-character GUID suffix (full GUID if the short name already exists). The viewer recursively discovers manifests, including v1 GUID-only and v2 flat named directories, within the mounted comparison root. To upgrade, replace the app files, check compose.yaml host mapping, rebuild with docker compose up -d --build, and replace the FileFlows Function code. If the old root was a separate share, move/copy old job folders to the new comparison root if you want them to remain visible; nothing is migrated automatically. Existing job folder names do not require change. Side-by-side, split slider, original, encoded and absolute RGB difference modes share a viewport. Drag to pan and scroll to zoom. Use 1:1 to map one source image pixel to one physical canvas device pixel (rather than one CSS pixel). Raw PNG links open the actual files without server resizing. Mismatched encoded dimensions are scaled to the original for alignment in the comparison view; a warning is displayed and the raw encoded file remains unmodified.
 
-Keyboard shortcuts: A / B, F (fit), 1 (native pixel scale), left/right arrow (samples). Browser and monitor color management still apply.
+Space cycles Side by side, Split slider, and Difference. Other shortcuts include A / B, F (fit), 1 (native pixel scale), and left/right arrow (samples). Browser and monitor color management still apply.
 
 ## Retention and deletion (v4)
 
